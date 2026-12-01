@@ -1,0 +1,194 @@
+{
+  "package_version": 2,
+  "name": "pts-code-inspector",
+  "version": "1.0.0",
+  "author": "pTSern",
+  "description": "Properties Panel Code IDE for Cocos Creator 2.4.x & 3.8.x (CodeMirror 6, TS IntelliSense, Vim mode, & Neovim RPC)",
+  "editor": ">=2.4.1",
+  "main": "./dist/main.js",
+  "main-menu": {
+    "i18n:MAIN_MENU.package.title/pTS Code Inspector/Settings & Neovim Bridge": {
+      "message": "pts-code-inspector:open-settings"
+    },
+    "i18n:MAIN_MENU.package.title/pTS Code Inspector/Reset to Default Settings": {
+      "message": "pts-code-inspector:reset-settings"
+    }
+  },
+  "panel": {
+    "main": "./dist/panel/settings-panel-2x.js",
+    "type": "dockable",
+    "title": "pTS Code Inspector",
+    "width": 520,
+    "height": 640,
+    "min-width": 400,
+    "min-height": 420,
+    "save": true
+  },
+  "panels": {
+    "default": {
+      "title": "pTS Code Inspector",
+      "type": "dockable",
+      "main": "./dist/panel/settings-panel.js",
+      "flags": {
+        "save": true
+      },
+      "size": {
+        "min-width": 400,
+        "min-height": 420,
+        "width": 520,
+        "height": 640
+      }
+    }
+  },
+  "contributions": {
+    "inspector": {
+      "section": {
+        "asset": {
+          "typescript": "./dist/inspector/adapter-3x.js",
+          "javascript": "./dist/inspector/adapter-3x.js",
+          "json": "./dist/inspector/adapter-3x.js",
+          "text": "./dist/inspector/adapter-3x.js",
+          "effect": "./dist/inspector/adapter-3x.js"
+        }
+      }
+    },
+    "menu": [
+      {
+        "path": "i18n:menu.extension/pTS Code Inspector",
+        "label": "Settings & Neovim Bridge",
+        "message": "open-settings"
+      },
+      {
+        "path": "i18n:menu.extension/pTS Code Inspector",
+        "label": "Reset to Default Settings",
+        "message": "reset-settings"
+      }
+    ],
+    "messages": {
+      "open-settings": {
+        "methods": [
+          "openSettings"
+        ]
+      },
+      "ts-diagnostics": {
+        "methods": [
+          "tsDiagnostics"
+        ]
+      },
+      "ts-completions": {
+        "methods": [
+          "tsCompletions"
+        ]
+      },
+      "ts-hover": {
+        "methods": [
+          "tsHover"
+        ]
+      },
+      "ts-format": {
+        "methods": [
+          "tsFormat"
+        ]
+      },
+      "nvim-status": {
+        "methods": [
+          "nvimStatus"
+        ]
+      },
+      "nvim-open": {
+        "methods": [
+          "nvimOpen"
+        ]
+      },
+      "nvim-sync": {
+        "methods": [
+          "nvimSync"
+        ]
+      },
+      "nvim-input": {
+        "methods": [
+          "nvimInput"
+        ]
+      },
+      "nvim-cursor": {
+        "methods": [
+          "nvimSetCursor"
+        ]
+      },
+      "nvim-command": {
+        "methods": [
+          "nvimCommand"
+        ]
+      },
+      "nvim-close": {
+        "methods": [
+          "nvimClose"
+        ]
+      },
+      "editor-focus": {
+        "methods": [
+          "setEditorFocus"
+        ]
+      },
+      "get-settings": {
+        "methods": [
+          "getSettings"
+        ]
+      },
+      "save-settings": {
+        "methods": [
+          "saveSettings"
+        ]
+      },
+      "sync-nvim-config": {
+        "methods": [
+          "syncNvimConfig"
+        ]
+      },
+      "restart-nvim": {
+        "methods": [
+          "restartNvim"
+        ]
+      },
+      "open-nvim-config-dir": {
+        "methods": [
+          "openNvimConfigDir"
+        ]
+      },
+      "open-settings-file": {
+        "methods": [
+          "openSettingsFile"
+        ]
+      },
+      "reset-settings": {
+        "methods": [
+          "resetSettings"
+        ]
+      }
+    }
+  },
+  "scripts": {
+    "build": "node ./scripts/build.js",
+    "test": "node ./scripts/test.js"
+  },
+  "devDependencies": {
+    "@codemirror/autocomplete": "^6.18.0",
+    "@codemirror/commands": "^6.7.0",
+    "@codemirror/lang-css": "^6.3.1",
+    "@codemirror/lang-html": "^6.4.9",
+    "@codemirror/lang-javascript": "^6.2.2",
+    "@codemirror/lang-json": "^6.0.1",
+    "@codemirror/lang-markdown": "^6.3.1",
+    "@codemirror/language": "^6.10.6",
+    "@codemirror/lint": "^6.8.4",
+    "@codemirror/search": "^6.5.8",
+    "@codemirror/state": "^6.4.1",
+    "@codemirror/view": "^6.35.0",
+    "@lezer/highlight": "^1.2.1",
+    "@msgpack/msgpack": "^3.1.2",
+    "@replit/codemirror-vim": "^6.2.1",
+    "@types/node": "^18.19.0",
+    "mermaid": "10.9.8",
+    "typescript": "^5.7.2"
+  }
+}

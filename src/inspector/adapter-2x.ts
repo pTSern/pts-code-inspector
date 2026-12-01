@@ -1,0 +1,248 @@
+import { detectLanguageFromAsset } from '../core/settings';
+import { AssetTargetInfo, EditorSettings } from '../core/types';
+import { IDE_SHARED_STYLE, IDE_SHARED_TEMPLATE, ScriptIdeController } from './ide-controller';
+
+declare const Editor: any;
+
+function getIpcRenderer(): any {
+    try {
+        // eslint-disable-next-line @typescript-eslint/no-var-requires
+        return require('electron')?.ipcRenderer || null;
+    } catch (_) {
+        return null;
+    }
+}
+
+function setFocusMgrDisabled(disabled: boolean): void {
+    try {
+        if (typeof Editor !== 'undefined' && Editor.UI?.FocusMgr) {
+            Editor.UI.FocusMgr.disabled = disabled;
+        }
+    } catch (_) {}
+}
+
+function buildTargetInfo2x(target: any): AssetTargetInfo | null {
+    if (!target || !target.__path__) return null;
+    const assetType = target.__assetType__ || 'text';
+    const readonly = Boolean(target.__url__ && String(target.__url__).startsWith('internal://'));
+    return {
+        uuid: target.uuid || target.metas?.[0]?.uuid || target.__path__,
+        name: target.__name__ || 'Script',
+        filePath: target.__path__,
+        url: target.__url__ || '',
+        importer: assetType,
+        readonly,
+        language: detectLanguageFromAsset(target.__path__, assetType),
+    };
+}
+
+const INSPECTOR_ICON_MAP: Record<string, string> = {
+    typescript: 'unpack://static/icon/assets/typescript.png',
+    javascript: 'unpack://static/icon/assets/javascript.png',
+    markdown: 'unpack://static/icon/assets/markdown.png',
+    effect: 'unpack://static/icon/assets/shader.png',
+};
+
+const panelDef: any = {
+    dependencies: [
+        'packages://inspector/share/meta-header.js',
+        'packages://inspector/share/markdown-preview.js',
+        'packages://inspector/share/code-preview.js',
+    ],
+
+    style: /* css */ `
+        .pts-2x-wrap {
+            display: flex;
+            flex-direction: column;
+            flex: 1 1 auto;
+            min-height: 0;
+            height: 100%;
+        }
+        .pts-2x-ide {
+            display: flex;
+            flex-direction: column;
+            flex: 1 1 auto;
+            min-height: 280px;
+            margin-top: 6px;
+        }
+        .shader-title {
+            font-size: 14px;
+            margin-bottom: 4px;
+            font-weight: bold;
+        }
+        ${IDE_SHARED_STYLE}
+    `,
+
+    template: /* html */ `
+        <div class="pts-2x-wrap">
+            <cc-meta-header
+                :target="target"
+                :icon="headerIcon"
+            ></cc-meta-header>
+
+            <div class="props" v-if="isJavascript">
+                <ui-prop
+                    name="Import As Plugin"
+                    tooltip="Whether to import this script as a plugin"
+                >
+                    <ui-checkbox
+                        v-value="target.isPlugin"
+                        v-values="target.multiValues.isPlugin"
+                        :multi-values="multi"
+                    ></ui-checkbox>
+                </ui-prop>
+                <div v-if="target.isPlugin">
+                    <ui-prop name="Load In Web">
+                        <ui-checkbox
+                            v-value="target.loadPluginInWeb"
+                            v-values="target.multiValues.loadPluginInWeb"
+                            :multi-values="multi"
+                        ></ui-checkbox>
+                    </ui-prop>
+                    <ui-prop name="Load In Editor" v-disabled="!target.loadPluginInWeb">
+                        <ui-checkbox
+                            v-value="target.loadPluginInEditor"
+                            v-values="target.multiValues.loadPluginInEditor"
+                            :multi-values="multi"
+                        ></ui-checkbox>
+                    </ui-prop>
+                    <ui-prop name="Load In Native">
+                        <ui-checkbox
+                            v-value="target.loadPluginInNative"
+                            v-values="target.multiValues.loadPluginInNative"
+                            :multi-values="multi"
+                        ></ui-checkbox>
+                    </ui-prop>
+                </div>
+            </div>
+
+            <div class="pts-2x-ide" v-show="!multi" v-el:idecontainer>
+                ${IDE_SHARED_TEMPLATE}
+            </div>
+
+            <div class="props" v-if="!multi && isEffect && target.compiledShaders" style="margin-top: 6px;">
+                <div v-for="(index, shader) in target.compiledShaders">
+                    <ui-section folded>
+                        <div slot="header shader-title">Compiled Pass {{index}} Vertex Shader</div>
+                        <cc-code-preview type="glsl" :code="shader.glsl1.vert"></cc-code-preview>
+                    </ui-section>
+                    <ui-section folded>
+                        <div slot="header shader-title">Compiled Pass {{index}} Fragment Shader</div>
+                        <cc-code-preview type="glsl" :code="shader.glsl1.frag"></cc-code-preview>
+                    </ui-section>
+                </div>
+            </div>
+        </div>
+    `,
+
+    // IMPORTANT (Cocos 2.4.x): root `data` MUST be a plain object so inspector/panel/index.js can inject target & multi.
+    data: {
+        _controller: null,
+        _ipcCleanup: null,
+    },
+
+    computed: {
+        headerIcon(this: any): string {
+            const type = this.target?.__assetType__ || 'text';
+            return INSPECTOR_ICON_MAP[type] || 'unpack://static/icon/assets/text.png';
+        },
+        isJavascript(this: any): boolean {
+            return this.target?.__assetType__ === 'javascript';
+        },
+        isEffect(this: any): boolean {
+            return this.target?.__assetType__ === 'effect';
+        },
+    },
+
+    watch: {
+        target: {
+            handler(this: any) {
+                this._loadCurrentTarget();
+            },
+        },
+    },
+
+    methods: {
+        async _loadCurrentTarget(this: any) {
+            if (!this._controller || this.multi) return;
+            const info = buildTargetInfo2x(this.target);
+            if (info) {
+                await this._controller.loadTarget(info);
+            }
+        },
+        resize(this: any) {
+            this._controller?.refreshLayout();
+        },
+        async _onApply(this: any): Promise<boolean | void> {
+            if (this._controller && this._controller.isDirty()) {
+                const ok = await this._controller.save();
+                if (!ok) return false;
+            }
+        },
+    },
+
+    async ready(this: any) {
+        const container = this.$els?.idecontainer as HTMLElement;
+        if (!container) return;
+        const shadowRoot = (container.getRootNode?.() as ShadowRoot) || document;
+
+        const controller = new ScriptIdeController(container, shadowRoot, {
+            onDirtyChanged: (dirty) => {
+                if (this.target) {
+                    this.target.__dirty__ = dirty;
+                }
+            },
+            onFocusChanged: (focused) => {
+                setFocusMgrDisabled(focused);
+            },
+            onSaved: () => {
+                if (this.target) {
+                    this.target.__dirty__ = false;
+                }
+            },
+        });
+        this._controller = controller;
+        await controller.init();
+
+        const ipc = getIpcRenderer();
+        if (ipc) {
+            const onShortcut = (_ev: any, cmd: string) => {
+                if (cmd === 'save') void controller.save();
+                else if (cmd === 'undo') controller.undo();
+                else if (cmd === 'redo') controller.redo();
+            };
+            const onSettings = (_ev: any, settings: EditorSettings) => {
+                controller.applySettings(settings);
+            };
+            const onNvimState = (_ev: any, payload: any) => {
+                controller.handleNvimStateEvent(payload);
+            };
+            ipc.on('pts-code-inspector:shortcut', onShortcut);
+            ipc.on('pts-code-inspector:settings-changed', onSettings);
+            ipc.on('pts-code-inspector:nvim-state', onNvimState);
+            this._ipcCleanup = () => {
+                ipc.removeListener('pts-code-inspector:shortcut', onShortcut);
+                ipc.removeListener('pts-code-inspector:settings-changed', onSettings);
+                ipc.removeListener('pts-code-inspector:nvim-state', onNvimState);
+            };
+        }
+
+        await this._loadCurrentTarget();
+    },
+
+    // IMPORTANT (Cocos 2.4.x): root `beforeDestroy` is overwritten by inspector/panel/index.js — cleanup MUST be in `destroyed()`.
+    destroyed(this: any) {
+        setFocusMgrDisabled(false);
+        this._ipcCleanup?.();
+        this._ipcCleanup = null;
+        this._controller?.destroy();
+        this._controller = null;
+    },
+};
+
+if (typeof Editor !== 'undefined' && typeof Editor.Panel?.extend === 'function') {
+    Editor.Panel.extend(panelDef);
+}
+
+module.exports = panelDef;
+export default panelDef;
