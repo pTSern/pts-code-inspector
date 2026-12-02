@@ -380,6 +380,15 @@ async function testAdapterContracts() {
     assert.strictEqual(adapter2x.beforeDestroy, undefined, '2.4.x must not rely on clobbered beforeDestroy');
     assert.ok(typeof adapter2x.methods?.resize === 'function');
     assert.ok(typeof adapter2x.methods?._onApply === 'function');
+
+    const adapter2xSrc = fs.readFileSync(path.join(extRoot, 'dist', 'inspector', 'adapter-2x.js'), 'utf-8');
+    const engineSrc = fs.readFileSync(path.join(extRoot, 'dist', 'core', 'cm6-engine.js'), 'utf-8');
+    const settingsPanelSrc = fs.readFileSync(path.join(extRoot, 'dist', 'panel', 'settings-panel.js'), 'utf-8');
+    assert.ok(adapter2xSrc.includes('container.isConnected'), 'adapter-2x must skip detached Vue ready() call');
+    assert.ok(adapter2xSrc.includes('_initializing'), 'adapter-2x must guard re-entrant ready() mounting');
+    assert.ok(engineSrc.includes("container.innerHTML = ''"), 'cm6-engine mount must clear duplicate host nodes');
+    assert.ok(settingsPanelSrc.includes('Panel?.extend') || settingsPanelSrc.includes('extend'), 'settings-panel must support 2.4.x extend');
+
     console.log('[PASS] 3.x & 2.x adapter contracts verified');
 }
 

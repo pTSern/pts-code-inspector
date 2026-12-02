@@ -138,6 +138,7 @@ const panelDef: any = {
     // IMPORTANT (Cocos 2.4.x): root `data` MUST be a plain object so inspector/panel/index.js can inject target & multi.
     data: {
         _controller: null,
+        _initializing: false,
         _ipcCleanup: null,
     },
 
@@ -183,52 +184,74 @@ const panelDef: any = {
 
     async ready(this: any) {
         const container = this.$els?.idecontainer as HTMLElement;
-        if (!container) return;
-        const shadowRoot = (container.getRootNode?.() as ShadowRoot) || document;
+        // Cocos 2.4.5 calls ready() once inside new Vue(d) BEFORE appending $el into DOM,
+        // and calls ready() a second time right after $view.appendChild(el). Skip the detached call.
+        if (!container || !container.isConnected) return;
 
-        const controller = new ScriptIdeController(container, shadowRoot, {
-            onDirtyChanged: (dirty) => {
-                if (this.target) {
-                    this.target.__dirty__ = dirty;
-                }
-            },
-            onFocusChanged: (focused) => {
-                setFocusMgrDisabled(focused);
-            },
-            onSaved: () => {
-                if (this.target) {
-                    this.target.__dirty__ = false;
-                }
-            },
-        });
-        this._controller = controller;
-        await controller.init();
-
-        const ipc = getIpcRenderer();
-        if (ipc) {
-            const onShortcut = (_ev: any, cmd: string) => {
-                if (cmd === 'save') void controller.save();
-                else if (cmd === 'undo') controller.undo();
-                else if (cmd === 'redo') controller.redo();
-                else if (cmd === 'ctrl-y') controller.handleCtrlY();
-            };
-            const onSettings = (_ev: any, settings: EditorSettings) => {
-                controller.applySettings(settings);
-            };
-            const onNvimState = (_ev: any, payload: any) => {
-                controller.handleNvimStateEvent(payload);
-            };
-            ipc.on('pts-code-inspector:shortcut', onShortcut);
-            ipc.on('pts-code-inspector:settings-changed', onSettings);
-            ipc.on('pts-code-inspector:nvim-state', onNvimState);
-            this._ipcCleanup = () => {
-                ipc.removeListener('pts-code-inspector:shortcut', onShortcut);
-                ipc.removeListener('pts-code-inspector:settings-changed', onSettings);
-                ipc.removeListener('pts-code-inspector:nvim-state', onNvimState);
-            };
+        if (this._controller) {
+            await this._loadCurrentTarget();
+            if (typeof requestAnimationFrame === 'function') {
+                requestAnimationFrame(() => this._controller?.refreshLayout());
+            }
+            return;
         }
+        if (this._initializing) return;
+        this._initializing = true;
 
-        await this._loadCurrentTarget();
+        try {
+            const rawRoot = container.getRootNode?.();
+            const shadowRoot: ShadowRoot | Document =
+                typeof ShadowRoot !== 'undefined' && rawRoot instanceof ShadowRoot ? rawRoot : document;
+
+            const controller = new ScriptIdeController(container, shadowRoot, {
+                onDirtyChanged: (dirty) => {
+                    if (this.target) {
+                        this.target.__dirty__ = dirty;
+                    }
+                },
+                onFocusChanged: (focused) => {
+                    setFocusMgrDisabled(focused);
+                },
+                onSaved: () => {
+                    if (this.target) {
+                        this.target.__dirty__ = false;
+                    }
+                },
+            });
+            this._controller = controller;
+            await controller.init();
+
+            const ipc = getIpcRenderer();
+            if (ipc) {
+                const onShortcut = (_ev: any, cmd: string) => {
+                    if (cmd === 'save') void controller.save();
+                    else if (cmd === 'undo') controller.undo();
+                    else if (cmd === 'redo') controller.redo();
+                    else if (cmd === 'ctrl-y') controller.handleCtrlY();
+                };
+                const onSettings = (_ev: any, settings: EditorSettings) => {
+                    controller.applySettings(settings);
+                };
+                const onNvimState = (_ev: any, payload: any) => {
+                    controller.handleNvimStateEvent(payload);
+                };
+                ipc.on('pts-code-inspector:shortcut', onShortcut);
+                ipc.on('pts-code-inspector:settings-changed', onSettings);
+                ipc.on('pts-code-inspector:nvim-state', onNvimState);
+                this._ipcCleanup = () => {
+                    ipc.removeListener('pts-code-inspector:shortcut', onShortcut);
+                    ipc.removeListener('pts-code-inspector:settings-changed', onSettings);
+                    ipc.removeListener('pts-code-inspector:nvim-state', onNvimState);
+                };
+            }
+
+            await this._loadCurrentTarget();
+            if (typeof requestAnimationFrame === 'function') {
+                requestAnimationFrame(() => this._controller?.refreshLayout());
+            }
+        } finally {
+            this._initializing = false;
+        }
     },
 
     // IMPORTANT (Cocos 2.4.x): root `beforeDestroy` is overwritten by inspector/panel/index.js — cleanup MUST be in `destroyed()`.

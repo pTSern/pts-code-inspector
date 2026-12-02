@@ -374,8 +374,6 @@ function wrapIpc2x<TArgs extends any[], TResult>(fn: (...args: TArgs) => TResult
 }
 
 export const messages: Record<string, any> = {
-    'pts-code-inspector:open-settings': () => openSettings(),
-    'pts-code-inspector:reset-settings': () => resetSettings(),
     'open-settings': () => openSettings(),
     'get-settings': wrapIpc2x(getSettings),
     'save-settings': wrapIpc2x(saveSettings),

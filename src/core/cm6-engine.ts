@@ -558,6 +558,8 @@ export class Cm6EditorEngine implements IEditorEngine {
             ],
         });
 
+        container.innerHTML = '';
+
         this._view = new cm6.EditorView({
             state,
             parent: container,
@@ -565,6 +567,9 @@ export class Cm6EditorEngine implements IEditorEngine {
         });
 
         this._attachContainerGuards(container);
+        if (typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(() => this._view?.requestMeasure());
+        }
     }
 
     public destroy(): void {
@@ -660,6 +665,9 @@ export class Cm6EditorEngine implements IEditorEngine {
 
         this._scheduleTsDiagnostics(params.content, 50);
         this._scheduleTreeSitterRefresh(60);
+        if (typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(() => this._view?.requestMeasure());
+        }
     }
 
     public applyExternalContent(

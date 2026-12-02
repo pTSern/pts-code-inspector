@@ -11,7 +11,10 @@ const rawPanelDef = {
         root: '#panel-root',
     },
     ready(this: any) {
-        const rootEl = this.$?.root as HTMLElement | undefined;
+        const rootEl =
+            (this.$?.root as HTMLElement | undefined) ||
+            (this.shadowRoot?.querySelector?.('#panel-root') as HTMLElement | undefined) ||
+            (this.$el?.querySelector?.('#panel-root') as HTMLElement | undefined);
         if (!rootEl) return;
         _cleanup = bindSettingsPanel(rootEl);
     },
@@ -22,8 +25,10 @@ const rawPanelDef = {
 };
 
 const panelDef =
-    typeof Editor !== 'undefined' && typeof Editor.Panel?.define === 'function'
-        ? Editor.Panel.define(rawPanelDef)
-        : rawPanelDef;
+    typeof Editor !== 'undefined' && typeof Editor.Panel?.extend === 'function'
+        ? Editor.Panel.extend(rawPanelDef)
+        : typeof Editor !== 'undefined' && typeof Editor.Panel?.define === 'function'
+          ? Editor.Panel.define(rawPanelDef)
+          : rawPanelDef;
 
 export = panelDef;
