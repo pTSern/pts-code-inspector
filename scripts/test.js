@@ -140,14 +140,32 @@ async function testTypeScriptService() {
     assert.ok(svc.isAvailable(projectRoot), 'TypeScript compiler should resolve');
 
     const tmpFile = path.join(projectRoot, 'assets', '__pts_test_tmp__.ts');
-    const validCode = [
-        "import { Component, Vec3 } from 'cc';",
-        'export class DemoTest extends Component {',
-        '    private _pos = new Vec3(1, 2, 3);',
-        '    start() { return this._pos.x; }',
-        '}',
-        '',
-    ].join('\n');
+    const has3xCc = fs.existsSync(path.join(projectRoot, 'temp', 'declarations', 'cc.d.ts'));
+    const has2xCreator = fs.existsSync(path.join(projectRoot, 'creator.d.ts'));
+    const validCode = has3xCc
+        ? [
+              "import { Component, Vec3 } from 'cc';",
+              'export class DemoTest extends Component {',
+              '    private _pos = new Vec3(1, 2, 3);',
+              '    start() { return this._pos.x; }',
+              '}',
+              '',
+          ].join('\n')
+        : has2xCreator
+          ? [
+                'export class DemoTest extends cc.Component {',
+                '    private _pos = new cc.Vec3(1, 2, 3);',
+                '    start() { return this._pos.x; }',
+                '}',
+                '',
+            ].join('\n')
+          : [
+                'export class DemoTest {',
+                '    private _pos = { x: 1, y: 2, z: 3 };',
+                '    start() { return this._pos.x; }',
+                '}',
+                '',
+            ].join('\n');
 
     const diagsOk = svc.getDiagnostics(projectRoot, tmpFile, validCode);
     const errorsOk = diagsOk.filter((d) => d.severity === 'error');
