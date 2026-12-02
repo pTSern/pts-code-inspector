@@ -3,7 +3,16 @@ import { EventEmitter } from 'events';
 import * as fs from 'fs';
 import * as path from 'path';
 import { DEFAULT_SETTINGS } from '../core/settings';
-import { EditorSettings, NvimMarkInfo, NvimStatusInfo } from '../core/types';
+import {
+    CodeCompletionItem,
+    CodeDiagnostic,
+    EditorSettings,
+    HoverInfoResult,
+    NvimMarkInfo,
+    NvimStatusInfo,
+    TreeSitterHighlightsResult,
+    TreeSitterToken,
+} from '../core/types';
 
 function loadMsgpack(): any {
     const bundlePath = path.join(__dirname, '..', 'vendor', 'msgpack-bundle.js');
@@ -338,6 +347,149 @@ export class NvimRpcBridge extends EventEmitter {
             '    lines = lines,',
             '  }',
             'end',
+            'do',
+            '  local ts_dir = vim.fn.stdpath("data") .. "/lazy/nvim-treesitter"',
+            '  if vim.fn.isdirectory(ts_dir) == 1 then',
+            '    pcall(function() vim.opt.rtp:append(ts_dir) end)',
+            '  end',
+            'end',
+            'local function pts_get_clients(b)',
+            '  if vim.lsp.get_clients then return vim.lsp.get_clients({ bufnr = b }) end',
+            '  if vim.lsp.get_active_clients then return vim.lsp.get_active_clients({ bufnr = b }) end',
+            '  return {}',
+            'end',
+            'function _G.pts_intel_caps(buf)',
+            '  local b = (buf and vim.api.nvim_buf_is_valid(buf)) and buf or vim.api.nvim_get_current_buf()',
+            '  local clients = pts_get_clients(b)',
+            '  local names = {}',
+            '  for _, c in ipairs(clients) do table.insert(names, c.name or "lsp") end',
+            '  local has_cmp = pcall(require, "cmp")',
+            '  local ft = vim.bo[b].filetype or ""',
+            '  local has_ts = false',
+            '  if ft ~= "" then',
+            '    local lang = ft',
+            '    pcall(function()',
+            '      if vim.treesitter.language and vim.treesitter.language.get_lang then',
+            '        lang = vim.treesitter.language.get_lang(ft) or ft',
+            '      end',
+            '      local ok = pcall(vim.treesitter.get_parser, b, lang)',
+            '      has_ts = ok',
+            '    end)',
+            '  end',
+            '  return { hasLsp = #names > 0, lspNames = names, hasCmp = has_cmp, hasTreesitter = has_ts }',
+            'end',
+            'function _G.pts_lsp_diagnostics(buf)',
+            '  local b = (buf and vim.api.nvim_buf_is_valid(buf)) and buf or vim.api.nvim_get_current_buf()',
+            '  local ok, raw = pcall(vim.diagnostic.get, b)',
+            '  if not ok or type(raw) ~= "table" then return {} end',
+            '  local out = {}',
+            '  for _, d in ipairs(raw) do',
+            '    table.insert(out, {',
+            '      line = (d.lnum or 0) + 1,',
+            '      col = (d.col or 0) + 1,',
+            '      endLine = (d.end_lnum or d.lnum or 0) + 1,',
+            '      endCol = (d.end_col or ((d.col or 0) + 1)) + 1,',
+            '      severity = d.severity or 1,',
+            '      message = d.message or "",',
+            '      source = d.source or "nvim-lsp",',
+            '      code = d.code,',
+            '    })',
+            '  end',
+            '  return out',
+            'end',
+            'function _G.pts_lsp_hover(buf, line, col)',
+            '  local b = (buf and vim.api.nvim_buf_is_valid(buf)) and buf or vim.api.nvim_get_current_buf()',
+            '  local clients = pts_get_clients(b)',
+            '  if #clients == 0 then return nil end',
+            '  local params = { textDocument = vim.lsp.util.make_text_document_params(b), position = { line = math.max(0, (line or 1) - 1), character = math.max(0, col or 0) } }',
+            '  local res = vim.lsp.buf_request_sync(b, "textDocument/hover", params, 900)',
+            '  if type(res) ~= "table" then return nil end',
+            '  for _, item in pairs(res) do',
+            '    if item and item.result and item.result.contents then',
+            '      local lines = vim.lsp.util.convert_input_to_markdown_lines(item.result.contents)',
+            '      local text = table.concat(lines or {}, "\\n")',
+            '      if text ~= "" then return text end',
+            '    end',
+            '  end',
+            '  return nil',
+            'end',
+            'function _G.pts_lsp_completions(buf, line, col)',
+            '  local b = (buf and vim.api.nvim_buf_is_valid(buf)) and buf or vim.api.nvim_get_current_buf()',
+            '  local has_cmp = pcall(require, "cmp")',
+            '  local clients = pts_get_clients(b)',
+            '  if #clients == 0 then return { source = has_cmp and "nvim-cmp" or "nvim-lsp", items = {} } end',
+            '  local params = { textDocument = vim.lsp.util.make_text_document_params(b), position = { line = math.max(0, (line or 1) - 1), character = math.max(0, col or 0) } }',
+            '  local res = vim.lsp.buf_request_sync(b, "textDocument/completion", params, 900)',
+            '  local items = {}',
+            '  if type(res) == "table" then',
+            '    for _, item in pairs(res) do',
+            '      local result = item and item.result',
+            '      local list = (result and result.items) or (type(result) == "table" and result) or {}',
+            '      for _, ci in ipairs(list) do',
+            '        if type(ci) == "table" and ci.label then',
+            '          local doc = type(ci.documentation) == "string" and ci.documentation or (type(ci.documentation) == "table" and ci.documentation.value or "")',
+            '          table.insert(items, {',
+            '            label = tostring(ci.label),',
+            '            kind = ci.kind or 6,',
+            '            detail = ci.detail and tostring(ci.detail) or "",',
+            '            documentation = tostring(doc or ""),',
+            '            insertText = (type(ci.insertText) == "string" and ci.insertText ~= "") and ci.insertText or tostring(ci.label),',
+            '            source = has_cmp and "nvim-cmp" or "nvim-lsp",',
+            '          })',
+            '          if #items >= 60 then break end',
+            '        end',
+            '      end',
+            '      if #items >= 60 then break end',
+            '    end',
+            '  end',
+            '  return { source = has_cmp and "nvim-cmp" or "nvim-lsp", items = items }',
+            'end',
+            'local function pts_norm_capture(name)',
+            '  local n = tostring(name or ""):lower()',
+            '  if n:match("^comment") then return "comment" end',
+            '  if n:match("^keyword") or n:match("^conditional") or n:match("^repeat") or n:match("^include") or n:match("^exception") then return "keyword" end',
+            '  if n:match("^string") or n:match("^character") then return "string" end',
+            '  if n:match("^number") or n:match("^float") or n:match("^boolean") then return "number" end',
+            '  if n:match("^function") or n:match("^method") or n:match("^constructor") then return "function" end',
+            '  if n:match("^type") or n:match("^namespace") or n:match("^module") then return "type" end',
+            '  if n:match("^property") or n:match("^field") or n:match("^attribute") or n:match("^variable%.member") then return "property" end',
+            '  if n:match("^constant") then return "constant" end',
+            '  if n:match("^operator") then return "operator" end',
+            '  if n:match("^variable") then return "variable" end',
+            '  return nil',
+            'end',
+            'function _G.pts_treesitter_highlights(buf, start_line, end_line, lang_hint)',
+            '  local b = (buf and vim.api.nvim_buf_is_valid(buf)) and buf or vim.api.nvim_get_current_buf()',
+            '  local lang = lang_hint',
+            '  if not lang or lang == "" then lang = vim.bo[b].filetype or "" end',
+            '  pcall(function()',
+            '    if vim.treesitter.language and vim.treesitter.language.get_lang then',
+            '      lang = vim.treesitter.language.get_lang(lang) or lang',
+            '    end',
+            '  end)',
+            '  if not lang or lang == "" then return { active = false, lang = "", tokens = {} } end',
+            '  local ok_p, parser = pcall(vim.treesitter.get_parser, b, lang)',
+            '  if not ok_p or not parser then return { active = false, lang = lang, tokens = {} } end',
+            '  local trees = parser:parse()',
+            '  if not trees or not trees[1] then return { active = false, lang = lang, tokens = {} } end',
+            '  local root = trees[1]:root()',
+            '  local ok_q, query = pcall(vim.treesitter.query.get, lang, "highlights")',
+            '  if not ok_q or not query then return { active = false, lang = lang, tokens = {} } end',
+            '  local s0 = math.max(0, (start_line or 1) - 1)',
+            '  local e0 = math.max(s0 + 1, end_line or 200)',
+            '  local tokens = {}',
+            '  for id, node in query:iter_captures(root, b, s0, e0) do',
+            '    local grp = pts_norm_capture(query.captures[id])',
+            '    if grp then',
+            '      local sr, sc, er, ec = node:range()',
+            '      if sr == er and ec > sc and sr >= s0 and sr < e0 then',
+            '        table.insert(tokens, { line = sr + 1, startCol = sc, endCol = ec, group = grp })',
+            '        if #tokens >= 1500 then break end',
+            '      end',
+            '    end',
+            '  end',
+            '  return { active = #tokens > 0, lang = lang, tokens = tokens }',
+            'end',
         ].join('\n');
 
         await this.request('nvim_exec_lua', [luaHook, []]);
@@ -505,6 +657,157 @@ export class NvimRpcBridge extends EventEmitter {
         if (!this._proc) return null;
         await this.request('nvim_command', [cmd]);
         return this._fetchSnapshot(false);
+    }
+
+    public async getIntelCapabilities(): Promise<{
+        hasLsp: boolean;
+        lspNames: string[];
+        hasCmp: boolean;
+        hasTreesitter: boolean;
+    }> {
+        if (!this._proc || this._activeBufHandle === null) {
+            return { hasLsp: false, lspNames: [], hasCmp: false, hasTreesitter: false };
+        }
+        try {
+            const res = await this.request('nvim_exec_lua', [
+                'return _G.pts_intel_caps(...)',
+                [this._activeBufHandle],
+            ]);
+            return {
+                hasLsp: Boolean(res?.hasLsp),
+                lspNames: Array.isArray(res?.lspNames) ? res.lspNames.map(String) : [],
+                hasCmp: Boolean(res?.hasCmp),
+                hasTreesitter: Boolean(res?.hasTreesitter),
+            };
+        } catch {
+            return { hasLsp: false, lspNames: [], hasCmp: false, hasTreesitter: false };
+        }
+    }
+
+    public async queryLspDiagnostics(): Promise<CodeDiagnostic[] | null> {
+        if (!this._proc || this._activeBufHandle === null) return null;
+        try {
+            const raw = await this.request('nvim_exec_lua', [
+                'return _G.pts_lsp_diagnostics(...)',
+                [this._activeBufHandle],
+            ]);
+            if (!Array.isArray(raw)) return [];
+            return raw.map((d: any) => {
+                const line = Number(d.line || 1);
+                const col = Number(d.col || 1);
+                const endLine = Number(d.endLine || line);
+                const endCol = Number(d.endCol || col + 1);
+                const from = this._lineColToOffset(line, col - 1);
+                const to = Math.max(from + 1, this._lineColToOffset(endLine, endCol - 1));
+                const severity: CodeDiagnostic['severity'] =
+                    d.severity === 2 ? 'warning' : d.severity === 3 || d.severity === 4 ? 'info' : 'error';
+                return {
+                    from,
+                    to,
+                    line,
+                    column: col,
+                    severity,
+                    message: String(d.message || ''),
+                    source: String(d.source || 'nvim-lsp'),
+                    code: d.code,
+                };
+            });
+        } catch {
+            return null;
+        }
+    }
+
+    public async queryLspHover(line: number, col: number): Promise<HoverInfoResult | null> {
+        if (!this._proc || this._activeBufHandle === null) return null;
+        try {
+            const text = await this.request('nvim_exec_lua', [
+                'return _G.pts_lsp_hover(...)',
+                [this._activeBufHandle, Math.max(1, line), Math.max(0, col)],
+            ]);
+            if (typeof text !== 'string' || !text.trim()) return null;
+            const offset = this._lineColToOffset(line, col);
+            return {
+                contents: text.trim(),
+                from: offset,
+                to: offset + 1,
+            };
+        } catch {
+            return null;
+        }
+    }
+
+    public async queryLspCompletions(
+        line: number,
+        col: number
+    ): Promise<{ source: 'nvim-cmp' | 'nvim-lsp'; items: CodeCompletionItem[] } | null> {
+        if (!this._proc || this._activeBufHandle === null) return null;
+        try {
+            const res = await this.request('nvim_exec_lua', [
+                'return _G.pts_lsp_completions(...)',
+                [this._activeBufHandle, Math.max(1, line), Math.max(0, col)],
+            ]);
+            const rawItems = Array.isArray(res?.items) ? res.items : [];
+            if (rawItems.length === 0) return null;
+            const src: 'nvim-cmp' | 'nvim-lsp' = res?.source === 'nvim-cmp' ? 'nvim-cmp' : 'nvim-lsp';
+            return {
+                source: src,
+                items: rawItems.map((ci: any) => ({
+                    label: String(ci.label || ''),
+                    kind: lspNumericKindToString(Number(ci.kind || 6)),
+                    detail: String(ci.detail || src),
+                    documentation: String(ci.documentation || ''),
+                    insertText: String(ci.insertText || ci.label || ''),
+                    source: src,
+                })),
+            };
+        } catch {
+            return null;
+        }
+    }
+
+    public async queryTreeSitterHighlights(
+        startLine: number,
+        endLine: number,
+        langHint?: string
+    ): Promise<TreeSitterHighlightsResult | null> {
+        if (!this._proc || this._activeBufHandle === null) return null;
+        try {
+            const res = await this.request('nvim_exec_lua', [
+                'return _G.pts_treesitter_highlights(...)',
+                [this._activeBufHandle, Math.max(1, startLine), Math.max(startLine, endLine), langHint || ''],
+            ]);
+            if (!res || !res.active || !Array.isArray(res.tokens)) {
+                return {
+                    active: false,
+                    backend: 'lezer-fallback',
+                    lang: String(res?.lang || langHint || ''),
+                    tokens: [],
+                };
+            }
+            const tokens: TreeSitterToken[] = res.tokens.map((t: any) => ({
+                line: Number(t.line || 1),
+                startCol: Math.max(0, Number(t.startCol || 0)),
+                endCol: Math.max(0, Number(t.endCol || 0)),
+                group: String(t.group || 'variable'),
+            }));
+            return {
+                active: tokens.length > 0,
+                backend: tokens.length > 0 ? 'nvim-treesitter' : 'lezer-fallback',
+                lang: String(res.lang || langHint || ''),
+                tokens,
+            };
+        } catch {
+            return null;
+        }
+    }
+
+    private _lineColToOffset(line: number, col: number): number {
+        const idx = Math.max(0, Math.min(this._lines.length - 1, line - 1));
+        let off = 0;
+        for (let i = 0; i < idx; i++) {
+            off += this._lines[i].length + 1;
+        }
+        return off + Math.max(0, Math.min((this._lines[idx] || '').length, col));
     }
 
     public async getBufferSnapshot(): Promise<NvimBufferUpdateEvent | null> {
@@ -837,4 +1140,30 @@ function formatUiModeName(uiMode: string): string {
     if (m.includes('replace')) return 'REPLACE';
     if (m.includes('cmdline')) return 'COMMAND';
     return 'NORMAL';
+}
+
+function lspNumericKindToString(kind: number): string {
+    switch (kind) {
+        case 2:
+        case 3:
+            return 'function';
+        case 5:
+        case 6:
+        case 10:
+            return 'property';
+        case 7:
+        case 8:
+        case 22:
+            return 'class';
+        case 14:
+            return 'keyword';
+        case 15:
+            return 'snippet';
+        case 21:
+            return 'constant';
+        case 9:
+            return 'namespace';
+        default:
+            return 'variable';
+    }
 }

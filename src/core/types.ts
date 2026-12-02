@@ -1,4 +1,4 @@
-export type IdeThemeId = 'catppuccin-macchiato' | 'cocos-dark';
+export type IdeThemeId = 'catppuccin-macchiato' | 'cocos-dark' | 'cocos';
 
 export type EditorBackendMode = 'cm6' | 'nvim-rpc';
 
@@ -37,6 +37,10 @@ export interface EditorSettings {
     wordWrap: boolean;
     minHeight: number;
     enableTsIntelliSense: boolean;
+    enableLsp: boolean;
+    enableCmp: boolean;
+    enableTreeSitter: boolean;
+    masonBinDir: string;
     nvimPath: string;
     nvimStripXdg: boolean;
     nvimConfigDir: string;
@@ -91,6 +95,30 @@ export interface CodeCompletionItem {
     documentation?: string;
     insertText?: string;
     sortText?: string;
+    source?: string;
+}
+
+export interface TreeSitterToken {
+    line: number;
+    startCol: number;
+    endCol: number;
+    group: string;
+}
+
+export interface TreeSitterHighlightsResult {
+    active: boolean;
+    backend: 'nvim-treesitter' | 'lezer-fallback';
+    lang: string;
+    tokens: TreeSitterToken[];
+}
+
+export interface CodeIntelStatus {
+    lspBackend: 'nvim-lsp' | 'mason-lsp' | 'ts-fallback' | 'none';
+    lspServer: string;
+    cmpBackend: 'nvim-cmp' | 'cm6-cmp' | 'off';
+    treesitterBackend: 'nvim-treesitter' | 'lezer-fallback' | 'off';
+    masonDir: string;
+    availableMasonServers: string[];
 }
 
 export interface HoverInfoResult {
@@ -165,6 +193,7 @@ export interface IEditorEngineHandlers {
     onNvimCursorClick?: (line: number, col: number) => void;
     onNvimHoverRequest?: () => void;
     onNvimExCommand?: (command: string) => void;
+    onNvimSyncContent?: (content: string) => void;
     onQuitRequest?: () => void;
     provideTsDiagnostics?: (filePath: string, content: string) => Promise<CodeDiagnostic[]>;
     provideTsCompletions?: (
@@ -173,6 +202,12 @@ export interface IEditorEngineHandlers {
         offset: number,
         explicit: boolean
     ) => Promise<CodeCompletionItem[]>;
+    providePathCompletions?: (filePath: string, prefix: string) => Promise<CodeCompletionItem[]>;
+    provideTreeSitterHighlights?: (
+        filePath: string,
+        startLine: number,
+        endLine: number
+    ) => Promise<TreeSitterHighlightsResult | null>;
     provideTsHover?: (filePath: string, content: string, offset: number) => Promise<HoverInfoResult | null>;
 }
 
@@ -190,6 +225,7 @@ export interface IEditorEngine {
     getContent(): string;
     getCursorState(): EditorCursorState;
     setCursorPosition(line: number, col: number): void;
+    scrollByLines(deltaLines: number, moveCursor: boolean): void;
     applySettings(settings: EditorSettings): void;
     setDiagnostics(diagnostics: CodeDiagnostic[]): void;
     runUndo(): boolean;
@@ -197,4 +233,42 @@ export interface IEditorEngine {
     openSearch(): void;
     focus(): void;
     refreshLayout(): void;
+}
+
+export type JsonValueKind = 'primitive' | 'object' | 'array';
+
+export type JsonPrimitiveHint = 'number' | 'string' | 'boolean' | 'any';
+
+export type JsonFormMode = 'strict' | 'soft';
+
+export interface JsonSchemaField {
+    name: string;
+    kind: JsonValueKind;
+    primitiveHint?: JsonPrimitiveHint;
+    tsType: string;
+    optional?: boolean;
+    defaultValue: any;
+    fields?: JsonSchemaField[];
+    elementSchema?: JsonSchemaField;
+}
+
+export interface JsonFormSchema {
+    id: string;
+    name: string;
+    kind: 'interface' | 'class';
+    sourceFile: string;
+    fields: JsonSchemaField[];
+}
+
+export interface JsonFileFormBinding {
+    typeId: string;
+    typeName: string;
+    sourceFile: string;
+    mode: JsonFormMode;
+    knownFieldNames?: string[];
+}
+
+export interface JsonBindingPayload {
+    binding: JsonFileFormBinding | null;
+    schema: JsonFormSchema | null;
 }

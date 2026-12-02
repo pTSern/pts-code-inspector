@@ -11,6 +11,8 @@ import { EditorSettings, NvimConfigSyncResult } from './core/types';
 import { attachKeyboardGuard2x, setInspectorEditorFocus2x } from './main/keyboard-guard-2x';
 import { detectNvimConfigDir, syncSettingsFromNvimConfig } from './main/nvim-config-sync';
 import { NvimBufferUpdateEvent, NvimRpcBridge } from './main/nvim-rpc';
+import { LspServiceManager } from './main/lsp-service';
+import { JsonSchemaService } from './main/json-schema-service';
 import { TsLanguageServiceManager } from './main/ts-service';
 
 declare const Editor: any;
@@ -19,6 +21,8 @@ const INSPECTOR_KEYS_2X = ['typescript', 'javascript', 'json', 'text', 'markdown
 
 const tsService = new TsLanguageServiceManager();
 const nvimBridge = new NvimRpcBridge();
+const lspService = new LspServiceManager(tsService);
+const jsonSchemaService = new JsonSchemaService();
 
 let _saved2xInspectors: Record<string, string | undefined> | null = null;
 let _detachKeyboardGuard: (() => void) | null = null;
@@ -108,6 +112,7 @@ export function unload(): void {
     _detachKeyboardGuard?.();
     _detachKeyboardGuard = null;
     nvimBridge.stop();
+    lspService.disposeAll();
     tsService.disposeAll();
     console.log('[pts-code-inspector] Unloaded.');
 }
@@ -198,17 +203,71 @@ export async function openSettingsFile(): Promise<boolean> {
 
 export function tsDiagnostics(payload: { filePath: string; content: string }) {
     if (!payload?.filePath) return [];
-    return tsService.getDiagnostics(getProjectRoot(), payload.filePath, payload.content ?? '');
+    return lspService.getDiagnostics(getProjectRoot(), payload.filePath, payload.content ?? '', getSettings(), nvimBridge);
 }
 
 export function tsCompletions(payload: { filePath: string; content: string; offset: number }) {
     if (!payload?.filePath) return [];
-    return tsService.getCompletions(getProjectRoot(), payload.filePath, payload.content ?? '', payload.offset || 0);
+    return lspService.getCompletions(
+        getProjectRoot(),
+        payload.filePath,
+        payload.content ?? '',
+        payload.offset || 0,
+        getSettings(),
+        nvimBridge
+    );
 }
 
 export function tsHover(payload: { filePath: string; content: string; offset: number }) {
     if (!payload?.filePath) return null;
-    return tsService.getHover(getProjectRoot(), payload.filePath, payload.content ?? '', payload.offset || 0);
+    return lspService.getHover(
+        getProjectRoot(),
+        payload.filePath,
+        payload.content ?? '',
+        payload.offset || 0,
+        getSettings(),
+        nvimBridge
+    );
+}
+
+export function lspStatus(payload?: { filePath?: string }) {
+    return lspService.getStatus(getSettings(), payload?.filePath, nvimBridge);
+}
+
+export function pathCompletions(payload: { filePath: string; prefix: string }) {
+    if (!payload?.filePath) return [];
+    return lspService.listRelativePaths(payload.filePath, payload.prefix ?? '');
+}
+
+export function nvimTreeSitterHighlights(payload: { startLine?: number; endLine?: number; langHint?: string }) {
+    const settings = getSettings();
+    if (!settings.enableTreeSitter || settings.backendMode !== 'nvim-rpc') {
+        return {
+            active: false,
+            backend: 'lezer-fallback' as const,
+            lang: payload?.langHint || '',
+            tokens: [],
+        };
+    }
+    return nvimBridge.queryTreeSitterHighlights(
+        Number(payload?.startLine || 1),
+        Number(payload?.endLine || 200),
+        payload?.langHint
+    );
+}
+
+export function jsonListSchemas() {
+    return jsonSchemaService.listSchemas(getProjectRoot());
+}
+
+export function jsonGetBinding(payload: { filePath: string }) {
+    if (!payload?.filePath) return { binding: null, schema: null };
+    return jsonSchemaService.getBindingAndSchema(getProjectRoot(), payload.filePath);
+}
+
+export function jsonSaveBinding(payload: { filePath: string; binding: any }) {
+    if (!payload?.filePath) return { binding: null, schema: null };
+    return jsonSchemaService.saveBinding(getProjectRoot(), payload.filePath, payload.binding ?? null);
 }
 
 export function tsFormat(payload: {
@@ -281,6 +340,12 @@ export const methods = {
     restartNvim,
     openNvimConfigDir,
     openSettingsFile,
+    lspStatus,
+    pathCompletions,
+    nvimTreeSitterHighlights,
+    jsonListSchemas,
+    jsonGetBinding,
+    jsonSaveBinding,
     tsDiagnostics,
     tsCompletions,
     tsHover,
@@ -319,6 +384,12 @@ export const messages: Record<string, any> = {
     'restart-nvim': wrapIpc2x(restartNvim),
     'open-nvim-config-dir': wrapIpc2x(openNvimConfigDir),
     'open-settings-file': wrapIpc2x(openSettingsFile),
+    'lsp-status': wrapIpc2x(lspStatus),
+    'path-completions': wrapIpc2x(pathCompletions),
+    'ts-treesitter': wrapIpc2x(nvimTreeSitterHighlights),
+    'json-list-schemas': wrapIpc2x(jsonListSchemas),
+    'json-get-binding': wrapIpc2x(jsonGetBinding),
+    'json-save-binding': wrapIpc2x(jsonSaveBinding),
     'ts-diagnostics': wrapIpc2x(tsDiagnostics),
     'ts-completions': wrapIpc2x(tsCompletions),
     'ts-hover': wrapIpc2x(tsHover),
@@ -351,6 +422,12 @@ if (typeof module !== 'undefined' && module.exports) {
         restartNvim,
         openNvimConfigDir,
         openSettingsFile,
+        lspStatus,
+        pathCompletions,
+        nvimTreeSitterHighlights,
+        jsonListSchemas,
+        jsonGetBinding,
+        jsonSaveBinding,
         tsDiagnostics,
         tsCompletions,
         tsHover,

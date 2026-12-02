@@ -210,6 +210,7 @@ const panelDef: any = {
                 if (cmd === 'save') void controller.save();
                 else if (cmd === 'undo') controller.undo();
                 else if (cmd === 'redo') controller.redo();
+                else if (cmd === 'ctrl-y') controller.handleCtrlY();
             };
             const onSettings = (_ev: any, settings: EditorSettings) => {
                 controller.applySettings(settings);

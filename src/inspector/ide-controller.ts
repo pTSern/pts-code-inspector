@@ -3,6 +3,8 @@ import { Cm6EditorEngine } from '../core/cm6-engine';
 import { sessionStore } from '../core/session-store';
 import { DEFAULT_SETTINGS } from '../core/settings';
 import { getThemePalette } from '../core/themes';
+import { JsonBoxEditorController } from '../json/json-editor-controller';
+import { JSON_EDITOR_STYLE } from '../json/json-style';
 import { MarkdownPreviewController } from '../markdown/md-preview-controller';
 import { MD_PREVIEW_STYLE } from '../markdown/md-style';
 import {
@@ -20,11 +22,15 @@ import {
     openSettingsPanel,
     persistSettings,
     reportEditorFocus,
+    requestLspStatus,
     requestNvimInput,
     requestNvimOpen,
     requestNvimSetCursor,
     requestNvimStatus,
+    requestNvimSync,
+    requestPathCompletions,
     requestResetSettings,
+    requestTreeSitterHighlights,
     saveAssetContent,
     requestTsCompletions,
     requestTsDiagnostics,
@@ -265,13 +271,17 @@ export const IDE_SHARED_STYLE = `
 .pts-theme-chip:hover {
     color: var(--pts-text, #cad3f5);
 }
-.pts-md-mode-seg {
+.pts-md-mode-seg,
+.pts-json-mode-seg {
     display: none;
 }
-.pts-md-mode-seg.visible {
+.pts-md-mode-seg.visible,
+.pts-json-mode-seg.visible {
     display: inline-flex;
 }
+.pts-mode-pill[data-mode="JSON"] { background: #4e8d29; color: #ffffff; }
 ${MD_PREVIEW_STYLE}
+${JSON_EDITOR_STYLE}
 `;
 
 export const IDE_SHARED_TEMPLATE = `
@@ -287,6 +297,10 @@ export const IDE_SHARED_TEMPLATE = `
             <div class="pts-seg pts-md-mode-seg" data-md-view-seg title="Markdown View Mode">
                 <button class="pts-seg-btn" data-md-view-btn="edit">Edit</button>
                 <button class="pts-seg-btn" data-md-view-btn="preview">Preview</button>
+            </div>
+            <div class="pts-seg pts-json-mode-seg" data-json-view-seg title="JSON View Mode">
+                <button class="pts-seg-btn" data-json-view-btn="code">Code</button>
+                <button class="pts-seg-btn" data-json-view-btn="box">Box</button>
             </div>
             <div class="pts-seg" data-editor-mode-seg title="Editor Backend Mode">
                 <button class="pts-seg-btn" data-mode-btn="cm6">IDE</button>
@@ -310,6 +324,7 @@ export const IDE_SHARED_TEMPLATE = `
     </div>
     <div class="pts-editor-host" data-editor-host></div>
     <div class="pts-md-preview" data-md-preview></div>
+    <div class="pts-json-editor" data-json-editor></div>
     <div class="pts-resize-bar" data-resize-bar title="Drag to resize editor height"></div>
     <div class="pts-cmdline-bar" data-nvim-cmdline></div>
     <div class="pts-statusbar">
@@ -319,6 +334,7 @@ export const IDE_SHARED_TEMPLATE = `
             <span data-status-msg></span>
         </div>
         <div class="pts-ide-group">
+            <span data-intel-badge title="Active LSP / CMP / Tree-sitter backends"></span>
             <span data-cursor-pos>Ln 1, Col 1</span>
             <span>•</span>
             <span data-indent-info>4sp</span>
@@ -347,6 +363,8 @@ export class ScriptIdeController {
     private _hasAppliedInitialSettings = false;
     private _mdPreview: MarkdownPreviewController | null = null;
     private _mdViewMode: 'edit' | 'preview' = 'preview';
+    private _jsonEditor: JsonBoxEditorController | null = null;
+    private _jsonViewMode: 'code' | 'box' = 'box';
 
     constructor(rootEl: HTMLElement, shadowRoot: ShadowRoot | Document, callbacks: IdeHostCallbacks = {}) {
         this._rootEl = rootEl;
@@ -393,6 +411,14 @@ export class ScriptIdeController {
             onNvimCursorClick: (line, col) => {
                 void this._handleNvimCursorClick(line, col);
             },
+            onNvimSyncContent: (content) => {
+                if (this._target) {
+                    sessionStore.updateDraft(this._target.uuid, content);
+                    this._refreshDirtyUi();
+                    this._notifyDirtyIfChanged();
+                    void requestNvimSync(this._target.filePath, content).catch(() => {});
+                }
+            },
             onQuitRequest: () => {
                 this.revert();
             },
@@ -404,6 +430,12 @@ export class ScriptIdeController {
             },
             provideTsCompletions: async (filePath, content, offset) => {
                 return requestTsCompletions(filePath, content, offset);
+            },
+            providePathCompletions: async (filePath, prefix) => {
+                return requestPathCompletions(filePath, prefix);
+            },
+            provideTreeSitterHighlights: async (_filePath, startLine, endLine) => {
+                return requestTreeSitterHighlights(startLine, endLine, this._target?.language);
             },
             provideTsHover: async (filePath, content, offset) => {
                 return requestTsHover(filePath, content, offset);
@@ -418,6 +450,33 @@ export class ScriptIdeController {
         const mdEl = this._q<HTMLElement>('[data-md-preview]');
         if (mdEl) {
             this._mdPreview = new MarkdownPreviewController(mdEl);
+        }
+        const jsonEl = this._q<HTMLElement>('[data-json-editor]');
+        if (jsonEl) {
+            this._jsonEditor = new JsonBoxEditorController(jsonEl, {
+                onChange: (formattedJson) => {
+                    if (!this._target) return;
+                    this._engine.applyExternalContent(formattedJson);
+                    sessionStore.updateDraft(this._target.uuid, formattedJson);
+                    this._refreshDirtyUi();
+                    this._notifyDirtyIfChanged();
+                },
+                onAutoPersistCleanedDisk: async (formattedJson) => {
+                    if (!this._target || this._target.readonly) return;
+                    this._engine.applyExternalContent(formattedJson);
+                    try {
+                        await saveAssetContent(this._target, formattedJson);
+                        let mtimeMs = Date.now();
+                        try {
+                            mtimeMs = fs.statSync(this._target.filePath).mtimeMs;
+                        } catch (_) {}
+                        sessionStore.markSaved(this._target.uuid, formattedJson, mtimeMs);
+                        this._refreshDirtyUi();
+                        this._notifyDirtyIfChanged();
+                    } catch (_) {}
+                },
+                onStatus: (msg) => this._setStatus(msg),
+            });
         }
         this._bindUiEvents();
         this._bindResizeBar();
@@ -444,6 +503,8 @@ export class ScriptIdeController {
         reportEditorFocus(false);
         this._mdPreview?.destroy();
         this._mdPreview = null;
+        this._jsonEditor?.destroy();
+        this._jsonEditor = null;
         this._engine.destroy();
     }
 
@@ -457,6 +518,7 @@ export class ScriptIdeController {
         this._applyHeightSetting();
         this._renderToolbarState();
         this._renderModePill(this._engine.getCursorState().mode);
+        void this._refreshIntelBadge();
 
         if (this._settings.backendMode === 'nvim-rpc' && this._target && (firstApply || prevMode !== 'nvim-rpc')) {
             void this._attachNvimToTarget();
@@ -512,8 +574,11 @@ export class ScriptIdeController {
                     },
                 });
                 this._refreshDirtyUi();
-                this._applyMarkdownViewMode(target.language === 'markdown' ? this._mdViewMode : 'edit');
-                if (this._settings.backendMode === 'nvim-rpc' && (target.language !== 'markdown' || this._mdViewMode === 'edit')) {
+                this._applyAssetViewMode();
+                const inTextMode =
+                    (target.language !== 'markdown' || this._mdViewMode === 'edit') &&
+                    (target.language !== 'json' || this._jsonViewMode === 'code');
+                if (this._settings.backendMode === 'nvim-rpc' && inTextMode) {
                     void this._attachNvimToTarget();
                 }
                 return;
@@ -553,9 +618,12 @@ export class ScriptIdeController {
 
         this._refreshDirtyUi();
         this._setStatus('');
-        this._applyMarkdownViewMode(target.language === 'markdown' ? this._mdViewMode : 'edit');
+        this._applyAssetViewMode();
 
-        if (this._settings.backendMode === 'nvim-rpc' && (target.language !== 'markdown' || this._mdViewMode === 'edit')) {
+        const inTextMode =
+            (target.language !== 'markdown' || this._mdViewMode === 'edit') &&
+            (target.language !== 'json' || this._jsonViewMode === 'code');
+        if (this._settings.backendMode === 'nvim-rpc' && inTextMode) {
             void this._attachNvimToTarget();
         }
     }
@@ -653,6 +721,33 @@ export class ScriptIdeController {
 
     public redo(): void {
         this._engine.runRedo();
+    }
+
+    public handleCtrlY(): void {
+        if (this._settings.backendMode === 'nvim-rpc' && this._engine.getCursorState().mode === 'NORMAL') {
+            this._engine.scrollByLines(-3, false);
+        } else {
+            this._engine.runRedo();
+        }
+    }
+
+    private async _refreshIntelBadge(): Promise<void> {
+        const el = this._q('[data-intel-badge]');
+        if (!el) return;
+        try {
+            const st = await requestLspStatus(this._target?.filePath);
+            const parts: string[] = [];
+            if (st.lspBackend !== 'none') parts.push(`LSP:${st.lspBackend === 'nvim-lsp' ? 'nvim' : st.lspBackend === 'mason-lsp' ? 'mason' : 'ts'}`);
+            if (st.cmpBackend !== 'off') parts.push(st.cmpBackend === 'nvim-cmp' ? 'CMP:nvim' : 'CMP');
+            if (st.treesitterBackend !== 'off') parts.push(st.treesitterBackend === 'nvim-treesitter' ? 'TSit:nvim' : 'TSit:lz');
+            el.textContent = parts.join('·');
+            el.setAttribute(
+                'title',
+                `LSP: ${st.lspBackend} (${st.lspServer}) | CMP: ${st.cmpBackend} | Tree-sitter: ${st.treesitterBackend}`
+            );
+        } catch {
+            el.textContent = '';
+        }
     }
 
     public refreshLayout(): void {
@@ -805,8 +900,23 @@ export class ScriptIdeController {
                 const mode = el.getAttribute('data-md-view-btn') as 'edit' | 'preview';
                 if (!mode || this._target?.language !== 'markdown') return;
                 this._mdViewMode = mode;
-                this._applyMarkdownViewMode(mode);
+                this._applyAssetViewMode();
                 if (mode === 'edit') {
+                    if (this._settings.backendMode === 'nvim-rpc') {
+                        void this._attachNvimToTarget();
+                    }
+                    setTimeout(() => this._engine.focus(), 0);
+                }
+            });
+        });
+
+        this._rootEl.querySelectorAll('[data-json-view-btn]').forEach((el) => {
+            el.addEventListener('click', () => {
+                const mode = el.getAttribute('data-json-view-btn') as 'code' | 'box';
+                if (!mode || this._target?.language !== 'json') return;
+                this._jsonViewMode = mode;
+                this._applyAssetViewMode();
+                if (mode === 'code') {
                     if (this._settings.backendMode === 'nvim-rpc') {
                         void this._attachNvimToTarget();
                     }
@@ -850,8 +960,9 @@ export class ScriptIdeController {
             void openSettingsPanel();
         });
         this._q('[data-action="toggle-theme"]')?.addEventListener('click', async () => {
-            const nextTheme: IdeThemeId =
-                this._settings.theme === 'catppuccin-macchiato' ? 'cocos-dark' : 'catppuccin-macchiato';
+            const themeCycle: IdeThemeId[] = ['catppuccin-macchiato', 'cocos-dark', 'cocos'];
+            const idx = themeCycle.indexOf(this._settings.theme);
+            const nextTheme: IdeThemeId = themeCycle[(idx + 1) % themeCycle.length];
             const updated = await persistSettings({ theme: nextTheme }).catch(() => ({
                 ...this._settings,
                 theme: nextTheme,
@@ -881,12 +992,14 @@ export class ScriptIdeController {
         const bar = this._q<HTMLElement>('[data-resize-bar]');
         const host = this._q<HTMLElement>('[data-editor-host]');
         const mdEl = this._q<HTMLElement>('[data-md-preview]');
+        const jsonEl = this._q<HTMLElement>('[data-json-editor]');
         if (!bar || !host) return;
 
         const onMouseDown = (ev: MouseEvent) => {
             ev.preventDefault();
             const isPreview = Boolean(mdEl && mdEl.classList.contains('visible'));
-            const activePane = isPreview ? mdEl! : host;
+            const isJsonBox = Boolean(jsonEl && jsonEl.classList.contains('visible'));
+            const activePane = isPreview ? mdEl! : isJsonBox ? jsonEl! : host;
             const startY = ev.clientY;
             const startHeight = activePane.getBoundingClientRect().height || this._settings.minHeight;
 
@@ -898,7 +1011,11 @@ export class ScriptIdeController {
                     mdEl.style.minHeight = `${nextH}px`;
                     mdEl.style.height = `${nextH}px`;
                 }
-                if (!isPreview) {
+                if (jsonEl) {
+                    jsonEl.style.minHeight = `${nextH}px`;
+                    jsonEl.style.height = `${nextH}px`;
+                }
+                if (!isPreview && !isJsonBox) {
                     this._engine.refreshLayout();
                 }
             };
@@ -918,33 +1035,48 @@ export class ScriptIdeController {
         this._resizeCleanup = () => bar.removeEventListener('mousedown', onMouseDown);
     }
 
-    private _applyMarkdownViewMode(mode: 'edit' | 'preview'): void {
+    private _applyAssetViewMode(): void {
         const isMd = this._target?.language === 'markdown';
-        const seg = this._q<HTMLElement>('[data-md-view-seg]');
+        const isJson = this._target?.language === 'json';
+
+        const mdSeg = this._q<HTMLElement>('[data-md-view-seg]');
+        const jsonSeg = this._q<HTMLElement>('[data-json-view-seg]');
         const editorHost = this._q<HTMLElement>('[data-editor-host]');
         const mdPreview = this._q<HTMLElement>('[data-md-preview]');
+        const jsonEditor = this._q<HTMLElement>('[data-json-editor]');
         const editorModeSeg = this._q<HTMLElement>('[data-editor-mode-seg]');
         const searchBtn = this._q<HTMLElement>('[data-action="search"]');
         const fmtBtn = this._q<HTMLElement>('[data-action="format"]');
         const cmdline = this._q<HTMLElement>('[data-nvim-cmdline]');
 
-        seg?.classList.toggle('visible', isMd);
+        mdSeg?.classList.toggle('visible', isMd);
+        jsonSeg?.classList.toggle('visible', isJson);
 
-        const showPreview = isMd && mode === 'preview';
+        const showPreview = isMd && this._mdViewMode === 'preview';
+        const showJsonBox = isJson && this._jsonViewMode === 'box';
+        const hideCodeHost = showPreview || showJsonBox;
+
         this._rootEl.querySelectorAll('[data-md-view-btn]').forEach((el) => {
             el.classList.toggle('active', el.getAttribute('data-md-view-btn') === (showPreview ? 'preview' : 'edit'));
         });
+        this._rootEl.querySelectorAll('[data-json-view-btn]').forEach((el) => {
+            el.classList.toggle('active', el.getAttribute('data-json-view-btn') === (showJsonBox ? 'box' : 'code'));
+        });
 
-        if (editorHost) editorHost.style.display = showPreview ? 'none' : 'flex';
+        if (editorHost) editorHost.style.display = hideCodeHost ? 'none' : 'flex';
         if (mdPreview) mdPreview.classList.toggle('visible', showPreview);
-        if (editorModeSeg) editorModeSeg.style.display = showPreview ? 'none' : 'inline-flex';
-        if (searchBtn) searchBtn.style.display = showPreview ? 'none' : 'inline-block';
-        if (fmtBtn) fmtBtn.style.display = showPreview ? 'none' : 'inline-block';
-        if (showPreview && cmdline) cmdline.classList.remove('visible');
+        if (jsonEditor) jsonEditor.classList.toggle('visible', showJsonBox);
+        if (editorModeSeg) editorModeSeg.style.display = hideCodeHost ? 'none' : 'inline-flex';
+        if (searchBtn) searchBtn.style.display = hideCodeHost ? 'none' : 'inline-block';
+        if (fmtBtn) fmtBtn.style.display = hideCodeHost ? 'none' : 'inline-block';
+        if (hideCodeHost && cmdline) cmdline.classList.remove('visible');
 
         if (showPreview && this._mdPreview && this._target) {
             void this._mdPreview.render(this._engine.getContent(), this._target.filePath);
             this._renderModePill('PREVIEW');
+        } else if (showJsonBox && this._jsonEditor && this._target) {
+            void this._jsonEditor.load(this._engine.getContent(), this._target.filePath, this._target.readonly);
+            this._renderModePill('JSON');
         } else {
             this._renderModePill(this._engine.getCursorState().mode);
             this._engine.refreshLayout();
@@ -954,6 +1086,7 @@ export class ScriptIdeController {
     private _applyThemeCssVars(): void {
         const p = getThemePalette(this._settings.theme);
         const root = this._q<HTMLElement>('[data-ide-root]') || this._rootEl;
+        root.setAttribute('data-theme', this._settings.theme);
         root.style.setProperty('--pts-bg', p.bg);
         root.style.setProperty('--pts-bg-surface', p.bgSurface);
         root.style.setProperty('--pts-bg-crust', p.bgCrust);
@@ -972,6 +1105,10 @@ export class ScriptIdeController {
         if (mdEl) {
             mdEl.style.minHeight = `${this._settings.minHeight}px`;
         }
+        const jsonEl = this._q<HTMLElement>('[data-json-editor]');
+        if (jsonEl) {
+            jsonEl.style.minHeight = `${this._settings.minHeight}px`;
+        }
     }
 
     private _renderToolbarState(): void {
@@ -985,7 +1122,12 @@ export class ScriptIdeController {
         }
         const themeBtn = this._q('[data-action="toggle-theme"]');
         if (themeBtn) {
-            themeBtn.textContent = this._settings.theme === 'catppuccin-macchiato' ? 'Macchiato' : 'CocosDark';
+            themeBtn.textContent =
+                this._settings.theme === 'cocos'
+                    ? 'Cocos'
+                    : this._settings.theme === 'cocos-dark'
+                        ? 'CocosDark'
+                        : 'Macchiato';
         }
     }
 

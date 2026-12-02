@@ -49,7 +49,48 @@ async function testCm6Bundle() {
     const diagSpec = cm6.setDiagnostics(state, []);
     state = state.update(diagSpec).state;
     assert.strictEqual(state.doc.toString(), 'export const x: number = 1;');
-    console.log('[PASS] CodeMirror 6 bundle (gutter/showTooltip/setDiagnostics) verified');
+
+    const { DEFAULT_SETTINGS, sanitizeSettings } = require(path.join(extRoot, 'dist', 'core', 'settings.js'));
+    const { buildCm6ThemeExtension, getThemePalette } = require(path.join(extRoot, 'dist', 'core', 'themes.js'));
+    assert.strictEqual(sanitizeSettings({ theme: 'cocos' }).theme, 'cocos');
+    const cocosPalette = getThemePalette('cocos');
+    assert.strictEqual(cocosPalette.bg, '#2b2b2b');
+    assert.strictEqual(cocosPalette.label, 'Cocos');
+    const cocosExts = buildCm6ThemeExtension(cm6, { ...DEFAULT_SETTINGS, theme: 'cocos' });
+    assert.ok(Array.isArray(cocosExts) && cocosExts.length === 2, 'cocos CM6 theme extension should build');
+
+    const { computeScrollStep } = require(path.join(extRoot, 'dist', 'core', 'cm6-engine.js'));
+    assert.deepStrictEqual(computeScrollStep('scroll-down-short', 24), { deltaLines: 3, moveCursor: false });
+    assert.deepStrictEqual(computeScrollStep('scroll-up-short', 24), { deltaLines: -3, moveCursor: false });
+    assert.deepStrictEqual(computeScrollStep('scroll-up-half', 24), { deltaLines: -12, moveCursor: true });
+    assert.deepStrictEqual(computeScrollStep('scroll-down-page', 24), { deltaLines: 22, moveCursor: true });
+
+    const { buildCmpCompletionSource } = require(path.join(extRoot, 'dist', 'core', 'cmp-source.js'));
+    const cmpSource = buildCmpCompletionSource({
+        getLanguage: () => 'typescript',
+        getFilePath: () => path.join(projectRoot, 'assets', 'Demo.ts'),
+        isCmpEnabled: () => true,
+        isIntelEnabled: () => true,
+        provideRemoteCompletions: async () => [
+            { label: 'myMethod', kind: 'function', detail: '() => void', insertText: 'myMethod', source: 'mason-lsp' },
+        ],
+        providePathCompletions: async () => [],
+    });
+    const cmpCtx = {
+        pos: 24,
+        explicit: true,
+        state: { doc: { toString: () => 'const myBufferVar = 1;\nmy' } },
+        matchBefore: (rx) => {
+            if (String(rx) === '/[\\w$]+/') return { from: 23, to: 25, text: 'my' };
+            return null;
+        },
+    };
+    const cmpRes = await cmpSource(cmpCtx);
+    assert.ok(cmpRes && cmpRes.options.some((o) => o.label === 'myMethod' && o.detail.includes('[Mason]')));
+    assert.ok(cmpRes.options.some((o) => o.label === 'myBufferVar' && o.detail.includes('[Buf]')));
+    assert.ok(cmpRes.options.some((o) => o.label === 'ccclass' && o.detail.includes('[Snip]')));
+
+    console.log('[PASS] CodeMirror 6 bundle (gutter/showTooltip/setDiagnostics/cocos/cmp/scroll) verified');
 }
 
 async function testNvimConfigSync() {
@@ -122,6 +163,26 @@ async function testTypeScriptService() {
 
     const formatted = svc.formatDocument(projectRoot, tmpFile, 'function  a(x:number){return x+1;}', 4, true);
     assert.ok(formatted.includes('function a(x: number)'), `Unexpected formatted output: ${formatted}`);
+
+    const { detectMasonBinDir, listMasonBinaries, LspServiceManager } = require(path.join(
+        extRoot,
+        'dist',
+        'main',
+        'lsp-service.js'
+    ));
+    const { DEFAULT_SETTINGS } = require(path.join(extRoot, 'dist', 'core', 'settings.js'));
+    const masonDir = detectMasonBinDir();
+    const masonBins = listMasonBinaries(masonDir);
+    const lspMgr = new LspServiceManager(svc);
+    try {
+        const lspComps = await lspMgr.getCompletions(projectRoot, tmpFile, compCode, compCode.length, DEFAULT_SETTINGS);
+        assert.ok(lspComps.some((c) => c.label === 'alphaValue'), 'LspServiceManager should return Mason or TS fallback completions');
+        const pathComps = lspMgr.listRelativePaths(path.join(extRoot, 'src', 'main.ts'), './core/');
+        assert.ok(pathComps.some((p) => p.label.includes('types.ts')), 'cmp-path helper should resolve relative TS modules');
+        console.log(`[PASS] LspServiceManager & cmp-path verified (masonDir=${masonDir || 'none'}, servers=${masonBins.length})`);
+    } finally {
+        lspMgr.disposeAll();
+    }
 
     svc.disposeAll();
     console.log('[PASS] TypeScript LanguageService diagnostics, completions & format verified');
@@ -218,12 +279,19 @@ async function testLiveNvimRpc() {
         const healedRes = await bridge.sendInput('j');
         assert.ok(healedRes && healedRes.cursor.line === 2, 'Expected self-healing _G.pts_snapshot recovery');
 
-        // 7. Test restart() preserves active file and keeps sendInput working
+        // 7. Test Tree-sitter & intel capability Lua queries
+        const intelCaps = await bridge.getIntelCapabilities();
+        assert.strictEqual(typeof intelCaps.hasLsp, 'boolean');
+        assert.strictEqual(typeof intelCaps.hasTreesitter, 'boolean');
+        const tsRes = await bridge.queryTreeSitterHighlights(1, 20, 'typescript');
+        assert.ok(tsRes && (tsRes.backend === 'nvim-treesitter' || tsRes.backend === 'lezer-fallback'));
+
+        // 8. Test restart() preserves active file and keeps sendInput working
         const { DEFAULT_SETTINGS } = require(path.join(extRoot, 'dist', 'core', 'settings.js'));
         await bridge.restart(DEFAULT_SETTINGS, os.tmpdir());
         const afterRestart = await bridge.sendInput('j');
         assert.ok(afterRestart && afterRestart.cursor.line === 3, `Expected sendInput after restart to work, got ${JSON.stringify(afterRestart)}`);
-        console.log(`[PASS] Non-blocking Live Neovim RPC (${status.version}, boot ${bootMs}ms, /, marks, gj, V-LINE, :w, self-heal, restart) verified`);
+        console.log(`[PASS] Non-blocking Live Neovim RPC (${status.version}, boot ${bootMs}ms, /, marks, gj, V-LINE, :w, treesitter=${tsRes.backend}, self-heal, restart) verified`);
     } finally {
         const exitPromise = new Promise((resolve) => bridge.once('exit', resolve));
         bridge.stop();
@@ -291,6 +359,10 @@ async function testAdapterContracts() {
     assert.ok(adapter3x.template.includes('data-md-view-btn="edit"'));
     assert.ok(adapter3x.template.includes('data-md-view-btn="preview"'));
     assert.ok(adapter3x.template.includes('data-md-preview'));
+    assert.ok(adapter3x.template.includes('data-json-view-btn="code"'));
+    assert.ok(adapter3x.template.includes('data-json-view-btn="box"'));
+    assert.ok(adapter3x.template.includes('data-json-editor'));
+    assert.ok((adapter3x.style || adapter3x.template).includes('.pts-json-editor'));
     assert.ok(typeof adapter3x.ready === 'function');
     assert.ok(typeof adapter3x.update === 'function');
     assert.ok(typeof adapter3x.close === 'function');
@@ -300,6 +372,10 @@ async function testAdapterContracts() {
     const adapter2x = require(path.join(extRoot, 'dist', 'inspector', 'adapter-2x.js'));
     assert.strictEqual(typeof adapter2x.data, 'object', '2.4.x root data MUST be a plain object, not function');
     assert.ok(typeof adapter2x.template === 'string' && adapter2x.template.includes('data-md-view-btn="preview"'));
+    assert.ok(adapter2x.template.includes('data-json-view-btn="code"'));
+    assert.ok(adapter2x.template.includes('data-json-view-btn="box"'));
+    assert.ok(adapter2x.template.includes('data-json-editor'));
+    assert.ok((adapter2x.style || adapter2x.template).includes('.pts-json-editor'));
     assert.strictEqual(typeof adapter2x.destroyed, 'function', '2.4.x cleanup MUST use destroyed()');
     assert.strictEqual(adapter2x.beforeDestroy, undefined, '2.4.x must not rely on clobbered beforeDestroy');
     assert.ok(typeof adapter2x.methods?.resize === 'function');
@@ -377,12 +453,205 @@ async function testMarkdownPreviewRenderer() {
     console.log('[PASS] mdviewer Markdown, Callouts, CodeBox, Packet, Carousel & Mermaid verified');
 }
 
+async function testJsonBoxModelAndSchema() {
+    const {
+        parsePrimitiveInput,
+        bakeObjectFromSchema,
+        reconcileDataWithSchema,
+    } = require(path.join(extRoot, 'dist', 'json', 'json-model.js'));
+    const { JsonSchemaService } = require(path.join(extRoot, 'dist', 'main', 'json-schema-service.js'));
+
+    // 1. Unified Primitive parser validation
+    assert.deepStrictEqual(parsePrimitiveInput('"hello"'), { ok: true, value: 'hello', detectedType: 'string' });
+    assert.deepStrictEqual(parsePrimitiveInput("'hi'"), { ok: true, value: 'hi', detectedType: 'string' });
+    assert.deepStrictEqual(parsePrimitiveInput('10'), { ok: true, value: 10, detectedType: 'number' });
+    assert.deepStrictEqual(parsePrimitiveInput('-3.5'), { ok: true, value: -3.5, detectedType: 'number' });
+    assert.deepStrictEqual(parsePrimitiveInput('true'), { ok: true, value: true, detectedType: 'boolean' });
+    assert.deepStrictEqual(parsePrimitiveInput('null'), { ok: true, value: null, detectedType: 'null' });
+    assert.strictEqual(parsePrimitiveInput('not_a_number').ok, false);
+    assert.strictEqual(parsePrimitiveInput('"unclosed').ok, false);
+
+    // 2. Scan real workspace TypeScript Interfaces & Classes (public props only)
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pts-json-schema-'));
+    try {
+        fs.mkdirSync(path.join(tmpDir, 'assets'), { recursive: true });
+        fs.writeFileSync(
+            path.join(tmpDir, 'assets', 'SampleConfig.ts'),
+            [
+                'export class EnemyForm {',
+                '    private _secret: number = 99;',
+                '    protected _internal: string = "x";',
+                '    public id: number = 1;',
+                '    name: string = "Slime";',
+                '    tags: string[] = [];',
+                '    stats: { hp: number; armor: number } = { hp: 10, armor: 2 };',
+                '}',
+            ].join('\n'),
+            'utf-8'
+        );
+
+        const svc = new JsonSchemaService();
+        const schemas = svc.listSchemas(tmpDir);
+        const enemySchema = schemas.find((s) => s.name === 'EnemyForm');
+        assert.ok(enemySchema, 'Should discover EnemyForm class schema');
+        const names = enemySchema.fields.map((f) => f.name);
+        assert.deepStrictEqual(names, ['id', 'name', 'tags', 'stats'], 'Must include only public properties');
+
+        // 3. Real project scan smoke check
+        const realSchemas = svc.listSchemas(projectRoot);
+        assert.ok(realSchemas.some((s) => s.name === 'Config_Range' || s.name === 'IBakedSkill'));
+
+        // 4. Pre-bake & reconcile (Strict vs Soft)
+        const baked = bakeObjectFromSchema(enemySchema, {});
+        assert.deepStrictEqual(baked, { id: 1, name: 'Slime', tags: [], stats: { hp: 10, armor: 2 } });
+
+        const withOldAndMissing = { id: 5, oldRemovedField: 42, extraSoftKey: 'keepMe' };
+        const strictRec = reconcileDataWithSchema(withOldAndMissing, enemySchema, 'strict', ['id', 'oldRemovedField']);
+        assert.strictEqual(strictRec.diskChanged, true);
+        assert.strictEqual(Object.prototype.hasOwnProperty.call(strictRec.nextData, 'oldRemovedField'), false);
+        assert.strictEqual(Object.prototype.hasOwnProperty.call(strictRec.nextData, 'extraSoftKey'), false);
+        assert.ok(strictRec.addedKeys.includes('name'));
+        assert.ok(strictRec.removedEntries.some((r) => r.key === 'oldRemovedField' && r.value === 42));
+
+        const softRec = reconcileDataWithSchema(withOldAndMissing, enemySchema, 'soft', ['id', 'oldRemovedField']);
+        assert.strictEqual(Object.prototype.hasOwnProperty.call(softRec.nextData, 'oldRemovedField'), false);
+        assert.strictEqual(softRec.nextData.extraSoftKey, 'keepMe');
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+
+    // 5. Verify per-field card CSS grid alignment, Enter blur & complex array-of-object containers
+    const { JSON_EDITOR_STYLE } = require(path.join(extRoot, 'dist', 'json', 'json-style.js'));
+    const jsonCtrlJs = fs.readFileSync(path.join(extRoot, 'dist', 'json', 'json-editor-controller.js'), 'utf-8');
+    assert.ok(JSON_EDITOR_STYLE.includes('.pts-jbox-field-card'));
+    assert.ok(JSON_EDITOR_STYLE.includes('.pts-jbox-root-list'));
+    assert.ok(JSON_EDITOR_STYLE.includes('.pts-jbox-val-slot'));
+    assert.ok(JSON_EDITOR_STYLE.includes('.pts-jbox-arr-item.is-complex'));
+    assert.ok(JSON_EDITOR_STYLE.includes('.pts-jbox-arr-item-head'));
+    assert.ok(JSON_EDITOR_STYLE.includes('grid-row: 1'));
+    assert.ok(JSON_EDITOR_STYLE.includes('grid-row: 2'));
+    assert.ok(JSON_EDITOR_STYLE.includes('overflow-x: hidden'));
+    assert.ok(JSON_EDITOR_STYLE.includes('overflow-y: auto'));
+    assert.ok(JSON_EDITOR_STYLE.includes('minmax(0, 1fr)'));
+    assert.ok(JSON_EDITOR_STYLE.includes('grid-column: 1 / -1'));
+    assert.ok(jsonCtrlJs.includes('pts-jbox-arr-complex-body'));
+    assert.ok(jsonCtrlJs.includes("ev.key === 'Enter'"));
+    assert.ok(jsonCtrlJs.includes('input.blur()'));
+
+    console.log('[PASS] JSON Box model, primitive parser, TS Form schema scanner & Strict/Soft reconciliation verified');
+}
+
+async function testUnifiedDocPopup() {
+    const {
+        normalizeDocMarkdown,
+        renderDocMarkdownHtml,
+        computeDocPopupScrollAction,
+        shouldDismissUnfocusedDocPopup,
+    } = require(path.join(extRoot, 'dist', 'core', 'doc-popup.js'));
+    const { TsLanguageServiceManager } = require(path.join(extRoot, 'dist', 'main', 'ts-service.js'));
+
+    // 1. User's exact JSDoc + <br/> + NOTE example renders to Markdown + highlighted code + Callout
+    const sample = [
+        '```typescript',
+        '(alias) class Component',
+        'import Component',
+        '```',
+        '',
+        '*@en* ',
+        'Base class for everything attached to Node(Entity).<br/>',
+        '<br/>',
+        'NOTE: something',
+    ].join('\n');
+
+    const normalized = normalizeDocMarkdown(sample, 'typescript');
+    assert.ok(normalized.includes('> [!NOTE] something'), 'NOTE: should promote to GitHub NOTE callout');
+
+    const html = renderDocMarkdownHtml(sample, 'typescript');
+    assert.ok(html.includes('pts-doc-code'), 'Must render compact syntax-highlighted code box');
+    assert.ok(html.includes('tok-kw') && html.includes('class'), 'Must highlight TS keywords');
+    assert.ok(html.includes('tok-type') && html.includes('Component'), 'Must highlight PascalCase types');
+    assert.ok(html.includes('<em>@en</em>'), 'Must render italic @en tag');
+    assert.ok(!html.includes('&lt;br/&gt;'), 'Prose <br/> must render as HTML break, not escaped text');
+    assert.ok(html.includes('<div class="callout note"'), 'Must render NOTE: inside styled callout box');
+
+    const inlineCodeHtml = renderDocMarkdownHtml('Literal tag `<br/>` stays code.<br/>Next line', 'typescript');
+    assert.ok(inlineCodeHtml.includes('<code>&lt;br/&gt;</code>'), 'Inline code <br/> must stay escaped');
+    assert.ok(inlineCodeHtml.includes('code.<br>Next line'), 'Prose <br/> becomes <br>');
+
+    // 2. TsLanguageServiceManager.getHover emits fenced TS Markdown + @param/@en tags
+    const tsSvc = new TsLanguageServiceManager();
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pts-doc-hover-'));
+    try {
+        const hoverFile = path.join(tmpDir, 'hoverDemo.ts');
+        const hoverSrc = [
+            '/**',
+            ' * Demo widget docs.',
+            ' * @en Attachable helper.',
+            ' * @param id Numeric id',
+            ' */',
+            'export function attachWidget(id: number): number {',
+            '    return id + 1;',
+            '}',
+            'attachWidget(10);',
+        ].join('\n');
+        fs.writeFileSync(hoverFile, hoverSrc, 'utf-8');
+        const info = tsSvc.getHover(tmpDir, hoverFile, hoverSrc, hoverSrc.lastIndexOf('attachWidget'));
+        assert.ok(info && info.contents.includes('```typescript'), 'TS hover must fence signature in typescript');
+        assert.ok(info.contents.includes('Demo widget docs.'), 'TS hover must preserve JSDoc body');
+        assert.ok(info.contents.includes('*@en*'), 'TS hover must format @en tag');
+        assert.ok(info.contents.includes('**@param** `id`'), 'TS hover must format @param tag');
+    } finally {
+        tsSvc.disposeProject(tmpDir);
+        fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+
+    // 3. <C-w> focus switching & Vim scroll navigation key table
+    assert.deepStrictEqual(computeDocPopupScrollAction({ key: 'w', ctrlKey: true }, false), { type: 'focus-editor' });
+    assert.deepStrictEqual(computeDocPopupScrollAction({ key: 'j' }, false), { type: 'scroll-y', delta: 36 });
+    assert.deepStrictEqual(computeDocPopupScrollAction({ key: 'k' }, false), { type: 'scroll-y', delta: -36 });
+    assert.deepStrictEqual(computeDocPopupScrollAction({ key: 'e', ctrlKey: true }, false), { type: 'scroll-y', delta: 64 });
+    assert.deepStrictEqual(computeDocPopupScrollAction({ key: 'y', ctrlKey: true }, false), { type: 'scroll-y', delta: -64 });
+    assert.deepStrictEqual(computeDocPopupScrollAction({ key: 'u', ctrlKey: true }, false), { type: 'scroll-page', factor: -0.5 });
+    assert.deepStrictEqual(computeDocPopupScrollAction({ key: 'd', ctrlKey: true }, false), { type: 'scroll-page', factor: 0.5 });
+    assert.deepStrictEqual(computeDocPopupScrollAction({ key: 'f', ctrlKey: true }, false), { type: 'scroll-page', factor: 0.9 });
+    assert.deepStrictEqual(computeDocPopupScrollAction({ key: 'g' }, false), { type: 'pending-g' });
+    assert.deepStrictEqual(computeDocPopupScrollAction({ key: 'g' }, true), { type: 'scroll-top' });
+    assert.deepStrictEqual(computeDocPopupScrollAction({ key: 'G' }, false), { type: 'scroll-bottom' });
+    assert.deepStrictEqual(computeDocPopupScrollAction({ key: 'q' }, false), { type: 'close' });
+    assert.deepStrictEqual(computeDocPopupScrollAction({ key: 'Escape' }, false), { type: 'close' });
+
+    // Unfocused popup dismisses instantly on ANY key except <C-w> (and bare modifier keys)
+    assert.strictEqual(shouldDismissUnfocusedDocPopup({ key: 'Control', ctrlKey: true }), false);
+    assert.strictEqual(shouldDismissUnfocusedDocPopup({ key: 'Shift', shiftKey: true }), false);
+    assert.strictEqual(shouldDismissUnfocusedDocPopup({ key: 'Alt', altKey: true }), false);
+    assert.strictEqual(shouldDismissUnfocusedDocPopup({ key: 'w', ctrlKey: true }), false);
+    assert.strictEqual(shouldDismissUnfocusedDocPopup({ key: 'j' }), true);
+    assert.strictEqual(shouldDismissUnfocusedDocPopup({ key: 'k' }), true);
+    assert.strictEqual(shouldDismissUnfocusedDocPopup({ key: 'a' }), true);
+    assert.strictEqual(shouldDismissUnfocusedDocPopup({ key: 'Escape' }), true);
+    assert.strictEqual(shouldDismissUnfocusedDocPopup({ key: 'ArrowDown' }), true);
+    assert.strictEqual(shouldDismissUnfocusedDocPopup({ key: 'Enter' }), true);
+    assert.strictEqual(shouldDismissUnfocusedDocPopup({ key: 'K', shiftKey: true }), true);
+
+    // 4. Verify single unified popup in cm6-engine (no separate hoverTooltip or legacy .pts-hover-card)
+    const engineJs = fs.readFileSync(path.join(extRoot, 'dist', 'core', 'cm6-engine.js'), 'utf-8');
+    assert.ok(!engineJs.includes('hoverTooltip('), 'Separate cm6.hoverTooltip must be removed');
+    assert.ok(!engineJs.includes('pts-hover-card'), 'Legacy plain pts-hover-card must be removed');
+    assert.ok(engineJs.includes('buildDocPopupDom'), 'cm6-engine must use unified buildDocPopupDom');
+    assert.ok(engineJs.includes('focusHoverPopup'), 'cm6-engine must support <C-w> focusHoverPopup');
+    assert.ok(engineJs.includes('shouldDismissUnfocusedDocPopup'), 'cm6-engine must dismiss unfocused popup on any key except <C-w>');
+
+    console.log('[PASS] Unified persistent Markdown Doc Popup, TS/JSDoc formatting & <C-w> scroll nav verified');
+}
+
 async function main() {
     await testArtifactsExist();
     await testCm6Bundle();
     await testKeyMapping();
     await testNvimConfigSync();
     await testMarkdownPreviewRenderer();
+    await testJsonBoxModelAndSchema();
+    await testUnifiedDocPopup();
     await testTypeScriptService();
     await testLiveNvimRpc();
     await testDualHostMainLifecycle();

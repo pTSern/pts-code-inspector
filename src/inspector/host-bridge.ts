@@ -3,10 +3,15 @@ import {
     AssetTargetInfo,
     CodeCompletionItem,
     CodeDiagnostic,
+    CodeIntelStatus,
     EditorSettings,
     HoverInfoResult,
+    JsonBindingPayload,
+    JsonFileFormBinding,
+    JsonFormSchema,
     NvimConfigSyncResult,
     NvimStatusInfo,
+    TreeSitterHighlightsResult,
 } from '../core/types';
 
 declare const Editor: any;
@@ -160,6 +165,37 @@ export function requestNvimInput(keys: string): Promise<any> {
 
 export function requestNvimSetCursor(line: number, col: number): Promise<any> {
     return requestMain('nvim-cursor', { line, col });
+}
+
+export function requestLspStatus(filePath?: string): Promise<CodeIntelStatus> {
+    return requestMain<CodeIntelStatus>('lsp-status', filePath ? { filePath } : undefined);
+}
+
+export function requestPathCompletions(filePath: string, prefix: string): Promise<CodeCompletionItem[]> {
+    return requestMain<CodeCompletionItem[]>('path-completions', { filePath, prefix });
+}
+
+export function requestTreeSitterHighlights(
+    startLine: number,
+    endLine: number,
+    langHint?: string
+): Promise<TreeSitterHighlightsResult | null> {
+    return requestMain<TreeSitterHighlightsResult | null>('ts-treesitter', { startLine, endLine, langHint });
+}
+
+export function requestJsonSchemas(): Promise<JsonFormSchema[]> {
+    return requestMain<JsonFormSchema[]>('json-list-schemas');
+}
+
+export function requestJsonBinding(filePath: string): Promise<JsonBindingPayload> {
+    return requestMain<JsonBindingPayload>('json-get-binding', { filePath });
+}
+
+export function requestSaveJsonBinding(
+    filePath: string,
+    binding: JsonFileFormBinding | null
+): Promise<JsonBindingPayload> {
+    return requestMain<JsonBindingPayload>('json-save-binding', { filePath, binding });
 }
 
 export function requestNvimCommand(command: string): Promise<any> {

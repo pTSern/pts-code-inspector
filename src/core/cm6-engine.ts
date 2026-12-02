@@ -1,4 +1,10 @@
 import * as path from 'path';
+import { buildCmpCompletionSource } from './cmp-source';
+import {
+    buildDocPopupDom,
+    computeDocPopupScrollAction,
+    shouldDismissUnfocusedDocPopup,
+} from './doc-popup';
 import { domKeyEventToNvimKey } from './nvim-keymap';
 import { DEFAULT_SETTINGS } from './settings';
 import { buildCm6ThemeExtension } from './themes';
@@ -10,7 +16,25 @@ import {
     IEditorEngine,
     IEditorEngineHandlers,
     NvimMarkInfo,
+    TreeSitterToken,
 } from './types';
+
+export function computeScrollStep(
+    action: 'scroll-down-short' | 'scroll-up-short' | 'scroll-up-half' | 'scroll-down-page',
+    visibleLines: number
+): { deltaLines: number; moveCursor: boolean } {
+    const safeVisible = Math.max(8, Math.floor(visibleLines || 20));
+    switch (action) {
+        case 'scroll-down-short':
+            return { deltaLines: 3, moveCursor: false };
+        case 'scroll-up-short':
+            return { deltaLines: -3, moveCursor: false };
+        case 'scroll-up-half':
+            return { deltaLines: -Math.max(8, Math.floor(safeVisible / 2)), moveCursor: true };
+        case 'scroll-down-page':
+            return { deltaLines: Math.max(12, safeVisible - 2), moveCursor: true };
+    }
+}
 
 function loadCm6Bundle(): any {
     const bundlePath = path.join(__dirname, '..', 'vendor', 'cm6-bundle.js');
@@ -35,9 +59,11 @@ export interface NvimRenderState {
 }
 
 interface ProgrammaticHoverData {
+    id: number;
     pos: number;
     end: number;
-    text: string;
+    markdown: string;
+    language: CodeLanguage;
 }
 
 function createEffectLanguage(cm6: any): any {
@@ -202,6 +228,9 @@ export class Cm6EditorEngine implements IEditorEngine {
     private _externalAnnotation: any;
     private _tsDiagTimer: any = null;
     private _diagEpoch = 0;
+    private _tsHighlightTimer: any = null;
+    private _tsHighlightEpoch = 0;
+    private _cmpPopupTimer: any = null;
 
     // Compartments for settings-only reconfiguration (never called on cursor/mode changes)
     private _compLanguage: any;
@@ -213,15 +242,29 @@ export class Cm6EditorEngine implements IEditorEngine {
     private _compIndentUnit: any;
     private _compReadOnly: any;
 
-    // StateFields + StateEffects for zero-teardown Neovim rendering & <S-k> hover
+    // StateFields + StateEffects for zero-teardown Neovim rendering, Tree-sitter overlay & <S-k> hover
     private _setNvimStateEffect: any;
     private _nvimStateField: any;
     private _setHoverEffect: any;
     private _hoverField: any;
+    private _setTsHighlightsEffect: any;
+    private _tsHighlightsField: any;
     private _currentHover: ProgrammaticHoverData | null = null;
+    private _activePopupEl: HTMLElement | null = null;
+    private _activePopupBodyEl: HTMLElement | null = null;
+    private _activePopupStatusEl: HTMLElement | null = null;
+    private _activePopupHintsEl: HTMLElement | null = null;
+    private _hoverPopupFocused = false;
+    private _popupPendingG = false;
+    private _popupCtrlWGraceUntil = 0;
+    private _mouseHoverTimer: any = null;
+    private _hoverRequestEpoch = 0;
+    private _hoverIdSeq = 1;
 
     private _keyGuardListener: ((e: KeyboardEvent) => void) | null = null;
     private _mouseFocusListener: ((e: MouseEvent) => void) | null = null;
+    private _mouseMoveListener: ((e: MouseEvent) => void) | null = null;
+    private _mouseLeaveListener: (() => void) | null = null;
     private _stopBubbleListener: ((e: Event) => void) | null = null;
 
     constructor(handlers: IEditorEngineHandlers) {
@@ -241,6 +284,7 @@ export class Cm6EditorEngine implements IEditorEngine {
 
         this._setNvimStateEffect = cm6.StateEffect.define();
         this._setHoverEffect = cm6.StateEffect.define();
+        this._setTsHighlightsEffect = cm6.StateEffect.define();
 
         const initialNvimState: NvimRenderState = {
             enabled: false,
@@ -279,7 +323,7 @@ export class Cm6EditorEngine implements IEditorEngine {
                         return effect.value;
                     }
                 }
-                if (tr.docChanged || tr.selection) {
+                if (tr.docChanged) {
                     return null;
                 }
                 return value;
@@ -287,18 +331,62 @@ export class Cm6EditorEngine implements IEditorEngine {
             provide: (field: any) =>
                 cm6.showTooltip.from(field, (data: ProgrammaticHoverData | null) => {
                     if (!data) return null;
+                    const self = this;
                     return {
                         pos: data.pos,
                         end: data.end,
                         above: true,
                         create() {
-                            const dom = document.createElement('div');
-                            dom.className = 'pts-hover-card';
-                            dom.textContent = data.text;
-                            return { dom };
+                            const built = buildDocPopupDom({
+                                markdown: data.markdown,
+                                language: data.language,
+                                onFocusClick: () => self.focusHoverPopup(),
+                                onCloseClick: () => self.clearHover(),
+                            });
+                            self._activePopupEl = built.root;
+                            self._activePopupBodyEl = built.body;
+                            self._activePopupStatusEl = built.statusEl || null;
+                            self._activePopupHintsEl = built.hintsEl || null;
+                            self._hoverPopupFocused = false;
+                            self._popupPendingG = false;
+                            if (typeof requestAnimationFrame === 'function') {
+                                requestAnimationFrame(() => built.updateScrollIndicator());
+                            } else {
+                                built.updateScrollIndicator();
+                            }
+                            return {
+                                dom: built.root,
+                                destroy() {
+                                    if (self._activePopupEl === built.root) {
+                                        self._activePopupEl = null;
+                                        self._activePopupBodyEl = null;
+                                        self._activePopupStatusEl = null;
+                                        self._activePopupHintsEl = null;
+                                        self._hoverPopupFocused = false;
+                                        self._popupPendingG = false;
+                                    }
+                                },
+                            };
                         },
                     };
                 }),
+        });
+
+        this._tsHighlightsField = cm6.StateField.define({
+            create: () => cm6.Decoration.none,
+            update: (value: any, tr: any) => {
+                let next = value;
+                if (tr.docChanged) {
+                    next = next.map(tr.changes);
+                }
+                for (const effect of tr.effects) {
+                    if (effect.is(this._setTsHighlightsEffect)) {
+                        next = effect.value || cm6.Decoration.none;
+                    }
+                }
+                return next;
+            },
+            provide: (field: any) => cm6.EditorView.decorations.from(field),
         });
     }
 
@@ -311,65 +399,19 @@ export class Cm6EditorEngine implements IEditorEngine {
 
         const cm6 = this._cm6;
 
-        const tsCompletionSource = async (context: any) => {
-            if (
-                !this._settings.enableTsIntelliSense ||
-                (this._language !== 'typescript' && this._language !== 'javascript') ||
-                !this._handlers.provideTsCompletions ||
-                !this._filePath
-            ) {
-                return null;
-            }
-            const word = context.matchBefore(/[\w$]+/);
-            const afterDot = context.matchBefore(/\.\s*[\w$]*$/);
-            if (!word && !afterDot && !context.explicit) {
-                return null;
-            }
-            const from = word ? word.from : context.pos;
-            const docText = context.state.doc.toString();
-            const items = await this._handlers.provideTsCompletions(
-                this._filePath,
-                docText,
-                context.pos,
-                Boolean(context.explicit)
-            );
-            if (!items || items.length === 0) return null;
-            return {
-                from,
-                validFor: /^[\w$]*$/,
-                options: items.map((item) => ({
-                    label: item.label,
-                    type: item.kind,
-                    detail: item.detail,
-                    info: item.documentation,
-                    apply: item.insertText || item.label,
-                })),
-            };
-        };
-
-        const tsHover = cm6.hoverTooltip(async (view: any, pos: number) => {
-            if (
-                !this._settings.enableTsIntelliSense ||
-                (this._language !== 'typescript' && this._language !== 'javascript') ||
-                !this._handlers.provideTsHover ||
-                !this._filePath
-            ) {
-                return null;
-            }
-            const text = view.state.doc.toString();
-            const hover = await this._handlers.provideTsHover(this._filePath, text, pos);
-            if (!hover || !hover.contents) return null;
-            return {
-                pos: hover.from,
-                end: hover.to,
-                above: true,
-                create() {
-                    const dom = document.createElement('div');
-                    dom.className = 'pts-hover-card';
-                    dom.textContent = hover.contents;
-                    return { dom };
-                },
-            };
+        const cmpCompletionSource = buildCmpCompletionSource({
+            getLanguage: () => this._language,
+            getFilePath: () => this._filePath,
+            isCmpEnabled: () => this._settings.enableCmp !== false,
+            isIntelEnabled: () => this._settings.enableTsIntelliSense || this._settings.enableLsp,
+            provideRemoteCompletions: (filePath, content, offset, explicit) =>
+                this._handlers.provideTsCompletions
+                    ? this._handlers.provideTsCompletions(filePath, content, offset, explicit)
+                    : Promise.resolve([]),
+            providePathCompletions: (filePath, prefix) =>
+                this._handlers.providePathCompletions
+                    ? this._handlers.providePathCompletions(filePath, prefix)
+                    : Promise.resolve([]),
         });
 
         const customKeymap = cm6.keymap.of([
@@ -406,6 +448,26 @@ export class Cm6EditorEngine implements IEditorEngine {
                 stopPropagation: true,
                 run: cm6.toggleComment,
             },
+            {
+                key: 'Ctrl-Space',
+                preventDefault: true,
+                run: (view: any) => cm6.startCompletion(view),
+            },
+            {
+                key: 'Ctrl-j',
+                run: (view: any) =>
+                    cm6.completionStatus(view.state) ? cm6.moveCompletionSelection(true)(view) : false,
+            },
+            {
+                key: 'Ctrl-k',
+                run: (view: any) =>
+                    cm6.completionStatus(view.state) ? cm6.moveCompletionSelection(false)(view) : false,
+            },
+            {
+                key: 'Ctrl-y',
+                run: (view: any) =>
+                    cm6.completionStatus(view.state) ? cm6.acceptCompletion(view) : false,
+            },
             cm6.indentWithTab,
         ]);
 
@@ -425,6 +487,9 @@ export class Cm6EditorEngine implements IEditorEngine {
                 if (!isExternal) {
                     this._scheduleTsDiagnostics(content);
                 }
+                this._scheduleTreeSitterRefresh(140);
+            } else if (update.viewportChanged) {
+                this._scheduleTreeSitterRefresh(100);
             }
 
             if (update.selectionSet || update.docChanged) {
@@ -448,6 +513,7 @@ export class Cm6EditorEngine implements IEditorEngine {
             extensions: [
                 this._nvimStateField,
                 this._hoverField,
+                this._tsHighlightsField,
                 this._compMarksGutter.of(this._buildMarksGutterExt(cm6)),
                 this._compLineNumbers.of(this._buildLineNumbersExt(cm6)),
                 cm6.highlightActiveLineGutter(),
@@ -461,9 +527,9 @@ export class Cm6EditorEngine implements IEditorEngine {
                 cm6.bracketMatching(),
                 cm6.closeBrackets(),
                 cm6.autocompletion({
-                    override: [tsCompletionSource],
+                    override: [cmpCompletionSource],
                     activateOnTyping: true,
-                    maxRenderedOptions: 30,
+                    maxRenderedOptions: 40,
                 }),
                 cm6.rectangularSelection(),
                 cm6.crosshairCursor(),
@@ -471,7 +537,6 @@ export class Cm6EditorEngine implements IEditorEngine {
                 cm6.highlightSelectionMatches(),
                 cm6.lintGutter(),
                 cm6.search({ top: true }),
-                tsHover,
                 this._buildNvimAttributesExt(cm6),
                 this._buildNvimDecorationPlugin(cm6),
                 this._compTabSize.of(cm6.EditorState.tabSize.of(this._settings.tabSize)),
@@ -507,6 +572,18 @@ export class Cm6EditorEngine implements IEditorEngine {
             clearTimeout(this._tsDiagTimer);
             this._tsDiagTimer = null;
         }
+        if (this._tsHighlightTimer) {
+            clearTimeout(this._tsHighlightTimer);
+            this._tsHighlightTimer = null;
+        }
+        if (this._cmpPopupTimer) {
+            clearTimeout(this._cmpPopupTimer);
+            this._cmpPopupTimer = null;
+        }
+        if (this._mouseHoverTimer) {
+            clearTimeout(this._mouseHoverTimer);
+            this._mouseHoverTimer = null;
+        }
         if (this._container) {
             if (this._keyGuardListener) {
                 this._container.removeEventListener('keydown', this._keyGuardListener, true);
@@ -515,6 +592,14 @@ export class Cm6EditorEngine implements IEditorEngine {
             if (this._mouseFocusListener) {
                 this._container.removeEventListener('mousedown', this._mouseFocusListener, false);
                 this._mouseFocusListener = null;
+            }
+            if (this._mouseMoveListener) {
+                this._container.removeEventListener('mousemove', this._mouseMoveListener, false);
+                this._mouseMoveListener = null;
+            }
+            if (this._mouseLeaveListener) {
+                this._container.removeEventListener('mouseleave', this._mouseLeaveListener, false);
+                this._mouseLeaveListener = null;
             }
             if (this._stopBubbleListener) {
                 this._container.removeEventListener('keyup', this._stopBubbleListener, false);
@@ -574,6 +659,7 @@ export class Cm6EditorEngine implements IEditorEngine {
         }
 
         this._scheduleTsDiagnostics(params.content, 50);
+        this._scheduleTreeSitterRefresh(60);
     }
 
     public applyExternalContent(
@@ -673,6 +759,31 @@ export class Cm6EditorEngine implements IEditorEngine {
         this._handlers.onModeChange?.(this.getActiveModeLabel());
     }
 
+    private async _queryHoverAtOffset(pos: number): Promise<{ from: number; to: number; markdown: string } | null> {
+        if (
+            (!this._settings.enableTsIntelliSense && !this._settings.enableLsp) ||
+            !this._handlers.provideTsHover ||
+            !this._filePath ||
+            !this._view
+        ) {
+            return null;
+        }
+        try {
+            const text = this._view.state.doc.toString();
+            const res = await this._handlers.provideTsHover(this._filePath, text, pos);
+            if (res && res.contents) {
+                return {
+                    from: res.from,
+                    to: res.to,
+                    markdown: res.contents,
+                };
+            }
+        } catch {
+            // Fall through to caller fallback.
+        }
+        return null;
+    }
+
     public async showHoverAtCursor(): Promise<void> {
         if (!this._view) return;
         const head = this._view.state.selection.main.head;
@@ -684,55 +795,89 @@ export class Cm6EditorEngine implements IEditorEngine {
             queryPos = Math.max(lineObj.from, Math.min(lineObj.to, lineObj.from + Math.max(0, nvimState.cursorCol)));
         }
 
-        // Toggle off if already showing at same position
+        // Standard Neovim K behavior: second K on open hover focuses the doc popup; K while focused closes it.
         if (this._currentHover && this._currentHover.pos <= queryPos && queryPos <= this._currentHover.end) {
-            this.clearHover();
+            if (!this._hoverPopupFocused) {
+                this.focusHoverPopup();
+            } else {
+                this.clearHover();
+            }
             return;
         }
 
-        let hoverText = '';
-        let from = queryPos;
-        let end = queryPos + 1;
+        const epoch = ++this._hoverRequestEpoch;
+        const resolved = await this._queryHoverAtOffset(queryPos);
+        if (epoch !== this._hoverRequestEpoch || !this._view) return;
 
-        if (
-            this._settings.enableTsIntelliSense &&
-            (this._language === 'typescript' || this._language === 'javascript') &&
-            this._handlers.provideTsHover &&
-            this._filePath
-        ) {
-            try {
-                const text = this._view.state.doc.toString();
-                const res = await this._handlers.provideTsHover(this._filePath, text, queryPos);
-                if (res && res.contents) {
-                    hoverText = res.contents;
-                    from = res.from;
-                    end = res.to;
-                }
-            } catch (_) {}
-        }
+        let hoverMd = resolved?.markdown || '';
+        let from = resolved?.from ?? queryPos;
+        let end = resolved?.to ?? queryPos + 1;
 
-        if (!hoverText) {
+        if (!hoverMd) {
             const wordRange = this._view.state.wordAt(queryPos);
             if (wordRange) {
                 const sym = this._view.state.doc.sliceString(wordRange.from, wordRange.to);
                 from = wordRange.from;
                 end = wordRange.to;
-                hoverText = `${sym} (${this._language}) — no TS quick info at cursor`;
+                hoverMd = `\`\`\`${this._language}\n${sym}\n\`\`\`\n\n_No symbol documentation at cursor._`;
             } else {
-                hoverText = 'No symbol documentation at cursor';
+                hoverMd = '_No symbol documentation at cursor._';
             }
         }
 
         this._view.dispatch({
-            effects: this._setHoverEffect.of({ pos: from, end, text: hoverText }),
+            effects: this._setHoverEffect.of({
+                id: ++this._hoverIdSeq,
+                pos: from,
+                end,
+                markdown: hoverMd,
+                language: this._language,
+            }),
         });
     }
 
+    public isHoverPopupFocused(): boolean {
+        return this._hoverPopupFocused;
+    }
+
+    public focusHoverPopup(): void {
+        if (!this._currentHover || !this._activePopupEl || !this._activePopupBodyEl) return;
+        this._hoverPopupFocused = true;
+        this._popupPendingG = false;
+        this._activePopupEl.classList.add('is-focused');
+        if (this._activePopupStatusEl) {
+            this._activePopupStatusEl.textContent = '• FOCUSED';
+        }
+        if (this._activePopupHintsEl) {
+            this._activePopupHintsEl.textContent = 'j/k/C-u/C-d/C-f scroll • C-w editor • q close';
+        }
+        this._activePopupBodyEl.focus({ preventScroll: true });
+    }
+
+    public blurHoverPopupToEditor(): void {
+        this._hoverPopupFocused = false;
+        this._popupPendingG = false;
+        if (this._activePopupEl) {
+            this._activePopupEl.classList.remove('is-focused');
+        }
+        if (this._activePopupStatusEl) {
+            this._activePopupStatusEl.textContent = '';
+        }
+        if (this._activePopupHintsEl) {
+            this._activePopupHintsEl.textContent = 'C-w focus';
+        }
+        this._view?.focus();
+    }
+
     public clearHover(): void {
+        this._hoverPopupFocused = false;
+        this._popupPendingG = false;
+        this._hoverRequestEpoch++;
         if (!this._view || !this._currentHover) return;
         this._view.dispatch({
             effects: this._setHoverEffect.of(null),
         });
+        this._view.focus();
     }
 
     public getContent(): string {
@@ -795,6 +940,56 @@ export class Cm6EditorEngine implements IEditorEngine {
         });
     }
 
+    public scrollByLines(deltaLines: number, moveCursor: boolean): void {
+        if (!this._view) return;
+        const scrollDom = this._view.scrollDOM as HTMLElement | undefined;
+        if (!scrollDom) return;
+
+        const doc = this._view.state.doc;
+        const lineHeight = Math.max(12, Number(this._view.defaultLineHeight) || 19.5);
+        const clientH = scrollDom.clientHeight || 360;
+        const visibleLines = Math.max(4, Math.floor(clientH / lineHeight));
+        const maxScroll = Math.max(0, scrollDom.scrollHeight - clientH);
+        const nextScrollTop = Math.max(0, Math.min(maxScroll, scrollDom.scrollTop + deltaLines * lineHeight));
+        scrollDom.scrollTop = nextScrollTop;
+
+        const cur = this.getCursorState();
+        let nextLine = cur.line;
+        if (moveCursor) {
+            nextLine = Math.max(1, Math.min(doc.lines, cur.line + deltaLines));
+        } else {
+            const firstVisible = Math.max(1, Math.floor(nextScrollTop / lineHeight) + 1);
+            const lastVisible = Math.min(doc.lines, firstVisible + visibleLines - 1);
+            if (nextLine < firstVisible) nextLine = firstVisible;
+            if (nextLine > lastVisible) nextLine = lastVisible;
+        }
+
+        if (nextLine !== cur.line) {
+            const lineInfo = doc.line(nextLine);
+            const col0 = Math.max(0, cur.col - 1);
+            const pos = Math.max(lineInfo.from, Math.min(lineInfo.to, lineInfo.from + col0));
+            const effects =
+                this._settings.backendMode === 'nvim-rpc'
+                    ? [
+                          this._setNvimStateEffect.of({
+                              enabled: true,
+                              cursorLine: nextLine,
+                              cursorCol: Math.max(0, pos - lineInfo.from),
+                          }),
+                      ]
+                    : undefined;
+            this._view.dispatch({
+                selection: { anchor: pos, head: pos },
+                effects,
+                scrollIntoView: false,
+                annotations: this._externalAnnotation.of(true),
+            });
+            if (this._settings.backendMode === 'nvim-rpc') {
+                this._handlers.onNvimCursorClick?.(nextLine, Math.max(0, pos - lineInfo.from));
+            }
+        }
+    }
+
     public applySettings(settings: EditorSettings): void {
         this._settings = { ...settings };
         if (!this._view) return;
@@ -820,6 +1015,7 @@ export class Cm6EditorEngine implements IEditorEngine {
 
         this._handlers.onModeChange?.(this.getActiveModeLabel());
         this._scheduleTsDiagnostics(this.getContent(), 40);
+        this._scheduleTreeSitterRefresh(40);
     }
 
     public setDiagnostics(diagnostics: CodeDiagnostic[]): void {
@@ -1127,8 +1323,7 @@ export class Cm6EditorEngine implements IEditorEngine {
             this._tsDiagTimer = null;
         }
         if (
-            !this._settings.enableTsIntelliSense ||
-            (this._language !== 'typescript' && this._language !== 'javascript') ||
+            (!this._settings.enableTsIntelliSense && !this._settings.enableLsp) ||
             !this._handlers.provideTsDiagnostics ||
             !this._filePath
         ) {
@@ -1148,6 +1343,62 @@ export class Cm6EditorEngine implements IEditorEngine {
         }, delayMs);
     }
 
+    private _scheduleTreeSitterRefresh(delayMs = 120): void {
+        if (this._tsHighlightTimer) {
+            clearTimeout(this._tsHighlightTimer);
+            this._tsHighlightTimer = null;
+        }
+        if (!this._view) return;
+        const cm6 = this._cm6;
+        if (!this._settings.enableTreeSitter || !this._handlers.provideTreeSitterHighlights || !this._filePath) {
+            this._view.dispatch({ effects: this._setTsHighlightsEffect.of(cm6.Decoration.none) });
+            return;
+        }
+
+        const epoch = ++this._tsHighlightEpoch;
+        const targetPath = this._filePath;
+        this._tsHighlightTimer = setTimeout(async () => {
+            if (!this._view || epoch !== this._tsHighlightEpoch || targetPath !== this._filePath) return;
+            try {
+                const doc = this._view.state.doc;
+                const vp = this._view.viewport || { from: 0, to: doc.length };
+                const startLine = Math.max(1, doc.lineAt(Math.max(0, vp.from)).number - 15);
+                const endLine = Math.min(doc.lines, doc.lineAt(Math.min(doc.length, vp.to)).number + 15);
+                const res = await this._handlers.provideTreeSitterHighlights!(targetPath, startLine, endLine);
+                if (!this._view || epoch !== this._tsHighlightEpoch || targetPath !== this._filePath) return;
+
+                if (!res || !res.active || !res.tokens || res.tokens.length === 0) {
+                    this._view.dispatch({ effects: this._setTsHighlightsEffect.of(cm6.Decoration.none) });
+                    return;
+                }
+
+                const curDoc = this._view.state.doc;
+                const ranges: Array<{ from: number; to: number; group: string }> = [];
+                for (const tok of res.tokens as TreeSitterToken[]) {
+                    if (tok.line < 1 || tok.line > curDoc.lines) continue;
+                    const lineObj = curDoc.line(tok.line);
+                    const from = Math.max(lineObj.from, Math.min(lineObj.to, lineObj.from + tok.startCol));
+                    const to = Math.max(from, Math.min(lineObj.to, lineObj.from + tok.endCol));
+                    if (to > from) {
+                        ranges.push({ from, to, group: tok.group });
+                    }
+                }
+                ranges.sort((a, b) => a.from - b.from || a.to - b.to);
+
+                const builder = new cm6.RangeSetBuilder();
+                let lastEnd = -1;
+                for (const r of ranges) {
+                    if (r.from < lastEnd) continue;
+                    lastEnd = r.to;
+                    builder.add(r.from, r.to, cm6.Decoration.mark({ class: `pts-ts-${r.group}` }));
+                }
+                this._view.dispatch({ effects: this._setTsHighlightsEffect.of(builder.finish()) });
+            } catch {
+                // Keep Lezer fallback cleanly if Tree-sitter fails.
+            }
+        }, delayMs);
+    }
+
     private _attachContainerGuards(container: HTMLElement): void {
         this._keyGuardListener = (e: KeyboardEvent) => {
             const target = e.target as HTMLElement | null;
@@ -1155,10 +1406,130 @@ export class Cm6EditorEngine implements IEditorEngine {
 
             // Always allow Ctrl+S to trigger save cleanly
             if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 's') {
+                if (this._currentHover) {
+                    this.clearHover();
+                }
                 e.preventDefault();
                 e.stopPropagation();
                 this._handlers.onSaveRequest?.();
                 return;
+            }
+
+            // When the documentation popup buffer is focused: route Vim nav & <C-w> inside the popup
+            if (this._hoverPopupFocused && this._currentHover && this._activePopupBodyEl) {
+                e.preventDefault();
+                e.stopPropagation();
+
+                const lower = e.key.toLowerCase();
+                if (
+                    Date.now() < this._popupCtrlWGraceUntil &&
+                    !e.ctrlKey &&
+                    !e.altKey &&
+                    !e.metaKey &&
+                    ['w', 'h', 'j', 'k', 'l', 'p'].includes(lower)
+                ) {
+                    this._popupCtrlWGraceUntil = 0;
+                    return;
+                }
+
+                const action = computeDocPopupScrollAction(e, this._popupPendingG);
+                if (action.type !== 'pending-g') {
+                    this._popupPendingG = false;
+                }
+
+                switch (action.type) {
+                    case 'focus-editor':
+                        this._popupCtrlWGraceUntil = Date.now() + 260;
+                        this.blurHoverPopupToEditor();
+                        break;
+                    case 'close':
+                        this.clearHover();
+                        break;
+                    case 'scroll-y':
+                        this._activePopupBodyEl.scrollTop += action.delta;
+                        break;
+                    case 'scroll-x':
+                        this._activePopupBodyEl.scrollLeft += action.delta;
+                        break;
+                    case 'scroll-page': {
+                        const pageStep = Math.max(80, Math.round((this._activePopupBodyEl.clientHeight || 220) * action.factor));
+                        this._activePopupBodyEl.scrollTop += pageStep;
+                        break;
+                    }
+                    case 'scroll-top':
+                        this._activePopupBodyEl.scrollTop = 0;
+                        break;
+                    case 'scroll-bottom':
+                        this._activePopupBodyEl.scrollTop = this._activePopupBodyEl.scrollHeight;
+                        break;
+                    case 'pending-g':
+                        this._popupPendingG = true;
+                        break;
+                    case 'consume':
+                        break;
+                }
+                return;
+            }
+
+            // Swallow trailing key from <C-w>w chord immediately after returning focus to editor
+            if (
+                this._currentHover &&
+                Date.now() < this._popupCtrlWGraceUntil &&
+                !e.ctrlKey &&
+                !e.altKey &&
+                !e.metaKey &&
+                ['w', 'h', 'j', 'k', 'l', 'p'].includes(e.key.toLowerCase())
+            ) {
+                e.preventDefault();
+                e.stopPropagation();
+                this._popupCtrlWGraceUntil = 0;
+                return;
+            }
+
+            // <C-w> while any persistent doc popup is open switches focus into the popup buffer
+            if (this._currentHover && e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && e.key.toLowerCase() === 'w') {
+                e.preventDefault();
+                e.stopPropagation();
+                this._popupCtrlWGraceUntil = Date.now() + 260;
+                this.focusHoverPopup();
+                return;
+            }
+
+            // Any other non-modifier key while unfocused popup is open closes it instantly
+            if (this._currentHover && !this._hoverPopupFocused && shouldDismissUnfocusedDocPopup(e)) {
+                this.clearHover();
+                const isNvimNormalToggle =
+                    this._settings.backendMode === 'nvim-rpc' &&
+                    !isSearchPanelInput &&
+                    !this._readonly &&
+                    ((this._view?.state?.field(this._nvimStateField, false) as NvimRenderState | undefined)?.mode || 'NORMAL') === 'NORMAL' &&
+                    e.key === 'K' &&
+                    !e.ctrlKey &&
+                    !e.altKey &&
+                    !e.metaKey;
+                const isCm6Toggle =
+                    this._settings.backendMode !== 'nvim-rpc' &&
+                    !isSearchPanelInput &&
+                    ((e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'k') ||
+                        (e.key === 'F1' && !e.ctrlKey && !e.altKey && !e.metaKey));
+                if (e.key === 'Escape' || isNvimNormalToggle || isCm6Toggle) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    return;
+                }
+            }
+
+            if (this._settings.backendMode !== 'nvim-rpc') {
+                if (
+                    !isSearchPanelInput &&
+                    ((e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'k') ||
+                        (e.key === 'F1' && !e.ctrlKey && !e.altKey && !e.metaKey))
+                ) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    void this.showHoverAtCursor();
+                    return;
+                }
             }
 
             if (this._settings.backendMode === 'nvim-rpc' && !isSearchPanelInput && !this._readonly) {
@@ -1166,14 +1537,7 @@ export class Cm6EditorEngine implements IEditorEngine {
                 const mode = nvimState?.mode || 'NORMAL';
                 const blocking = Boolean(nvimState?.blocking);
 
-                if (this._currentHover && mode === 'NORMAL' && e.key === 'Escape') {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    this.clearHover();
-                    return;
-                }
-
-                // <S-k> in Normal mode opens programmatic TS quick-info hover at cursor
+                // <S-k> in Normal mode opens unified persistent Markdown doc popup at cursor
                 if (mode === 'NORMAL' && !blocking && e.key === 'K' && !e.ctrlKey && !e.altKey && !e.metaKey) {
                     e.preventDefault();
                     e.stopPropagation();
@@ -1181,8 +1545,89 @@ export class Cm6EditorEngine implements IEditorEngine {
                     return;
                 }
 
-                if (this._currentHover) {
-                    this.clearHover();
+                // nvim-cmp popup controls inside NVIM INSERT mode
+                if (mode === 'INSERT' && this._settings.enableCmp !== false && this._view) {
+                    const cmpActive = Boolean(this._cm6.completionStatus?.(this._view.state));
+                    if (e.ctrlKey && !e.altKey && !e.metaKey && e.key === ' ') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        this._cm6.startCompletion?.(this._view);
+                        return;
+                    }
+                    if (cmpActive) {
+                        const lower = e.key.toLowerCase();
+                        if ((e.ctrlKey && (lower === 'j' || lower === 'n')) || e.key === 'ArrowDown') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            this._cm6.moveCompletionSelection?.(true)(this._view);
+                            return;
+                        }
+                        if ((e.ctrlKey && (lower === 'k' || lower === 'p')) || e.key === 'ArrowUp') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            this._cm6.moveCompletionSelection?.(false)(this._view);
+                            return;
+                        }
+                        if ((e.ctrlKey && lower === 'y') || e.key === 'Enter' || e.key === 'Tab') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            if (this._cm6.acceptCompletion?.(this._view)) {
+                                this._handlers.onNvimSyncContent?.(this._view.state.doc.toString());
+                                return;
+                            }
+                        }
+                        if (e.key === 'Escape' || (e.ctrlKey && lower === 'e')) {
+                            this._cm6.closeCompletion?.(this._view);
+                            if (e.ctrlKey && lower === 'e') {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                return;
+                            }
+                        }
+                    } else if (!e.ctrlKey && !e.altKey && !e.metaKey && /^[\w$.]$/.test(e.key)) {
+                        if (this._cmpPopupTimer) clearTimeout(this._cmpPopupTimer);
+                        this._cmpPopupTimer = setTimeout(() => {
+                            if (this._view && this._settings.backendMode === 'nvim-rpc' && this._settings.enableCmp !== false) {
+                                this._cm6.startCompletion?.(this._view);
+                            }
+                        }, 45);
+                    }
+                }
+
+                // Neovim Normal-mode scroller navigation (<C-e>, <C-y>, <C-u>, <C-f>)
+                if (mode === 'NORMAL' && !blocking && e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
+                    const lower = e.key.toLowerCase();
+                    const scrollDom = this._view?.scrollDOM as HTMLElement | undefined;
+                    const lineHeight = Math.max(12, Number(this._view?.defaultLineHeight) || 19.5);
+                    const visLines = Math.max(8, Math.floor((scrollDom?.clientHeight || 360) / lineHeight));
+                    if (lower === 'e') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const step = computeScrollStep('scroll-down-short', visLines);
+                        this.scrollByLines(step.deltaLines, step.moveCursor);
+                        return;
+                    }
+                    if (lower === 'y') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const step = computeScrollStep('scroll-up-short', visLines);
+                        this.scrollByLines(step.deltaLines, step.moveCursor);
+                        return;
+                    }
+                    if (lower === 'u') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const step = computeScrollStep('scroll-up-half', visLines);
+                        this.scrollByLines(step.deltaLines, step.moveCursor);
+                        return;
+                    }
+                    if (lower === 'f') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const step = computeScrollStep('scroll-down-page', visLines);
+                        this.scrollByLines(step.deltaLines, step.moveCursor);
+                        return;
+                    }
                 }
 
                 const nvimKey = domKeyEventToNvimKey(e);
@@ -1199,9 +1644,72 @@ export class Cm6EditorEngine implements IEditorEngine {
 
         this._mouseFocusListener = (e: MouseEvent) => {
             const target = e.target as HTMLElement | null;
-            if (target && target.closest && target.closest('.cm-panels')) return;
+            if (target && target.closest && target.closest('.cm-panels, .pts-doc-popup')) return;
+            if (this._hoverPopupFocused) {
+                this.blurHoverPopupToEditor();
+            }
             if (this._view && !this._view.hasFocus) {
                 setTimeout(() => this._view?.focus(), 0);
+            }
+        };
+
+        this._mouseMoveListener = (e: MouseEvent) => {
+            if (!this._view) return;
+            if (!this._settings.enableTsIntelliSense && !this._settings.enableLsp) return;
+            if (this._hoverPopupFocused) return;
+
+            const target = e.target as HTMLElement | null;
+            if (target?.closest?.('.pts-doc-popup, .cm-tooltip-autocomplete, .cm-panels')) {
+                if (this._mouseHoverTimer) {
+                    clearTimeout(this._mouseHoverTimer);
+                    this._mouseHoverTimer = null;
+                }
+                return;
+            }
+
+            const cx = e.clientX;
+            const cy = e.clientY;
+            if (this._mouseHoverTimer) {
+                clearTimeout(this._mouseHoverTimer);
+            }
+            this._mouseHoverTimer = setTimeout(async () => {
+                this._mouseHoverTimer = null;
+                if (!this._view || this._hoverPopupFocused) return;
+                const pos = this._view.posAtCoords({ x: cx, y: cy });
+                if (pos === null || pos === undefined) return;
+
+                const doc = this._view.state.doc;
+                const ch = pos < doc.length ? doc.sliceString(pos, pos + 1) : '';
+                const prevCh = pos > 0 ? doc.sliceString(pos - 1, pos) : '';
+                if (!/[\w$.]/.test(ch) && !/[\w$.]/.test(prevCh)) return;
+
+                if (this._currentHover && this._currentHover.pos <= pos && pos <= this._currentHover.end) {
+                    return;
+                }
+
+                const epoch = ++this._hoverRequestEpoch;
+                const res = await this._queryHoverAtOffset(pos);
+                if (epoch !== this._hoverRequestEpoch || !this._view || this._hoverPopupFocused || !res?.markdown) {
+                    return;
+                }
+
+                this._view.dispatch({
+                    effects: this._setHoverEffect.of({
+                        id: ++this._hoverIdSeq,
+                        pos: res.from,
+                        end: res.to,
+                        markdown: res.markdown,
+                        language: this._language,
+                    }),
+                });
+            }, 320);
+        };
+
+        this._mouseLeaveListener = () => {
+            // Keep opened hover popup persistent; only cancel pending un-triggered timer.
+            if (this._mouseHoverTimer) {
+                clearTimeout(this._mouseHoverTimer);
+                this._mouseHoverTimer = null;
             }
         };
 
@@ -1211,6 +1719,8 @@ export class Cm6EditorEngine implements IEditorEngine {
 
         container.addEventListener('keydown', this._keyGuardListener, true);
         container.addEventListener('mousedown', this._mouseFocusListener, false);
+        container.addEventListener('mousemove', this._mouseMoveListener, false);
+        container.addEventListener('mouseleave', this._mouseLeaveListener, false);
         container.addEventListener('keyup', this._stopBubbleListener, false);
         container.addEventListener('keypress', this._stopBubbleListener, false);
         container.addEventListener('change', this._stopBubbleListener, false);

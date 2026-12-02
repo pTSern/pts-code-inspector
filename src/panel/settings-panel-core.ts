@@ -3,6 +3,7 @@ import { EditorSettings } from '../core/types';
 import {
     fetchSettings,
     persistSettings,
+    requestLspStatus,
     requestMain,
     requestNvimStatus,
     requestOpenNvimConfigDir,
@@ -169,6 +170,9 @@ export const SETTINGS_PANEL_TEMPLATE = /* html */ `
             <button class="pts-toggle-pill" data-toggle="wordWrap">Word Wrap</button>
             <button class="pts-toggle-pill" data-toggle="insertSpaces">Expand Tab</button>
             <button class="pts-toggle-pill" data-toggle="enableTsIntelliSense">TS IntelliSense</button>
+            <button class="pts-toggle-pill" data-toggle="enableLsp">LSP Server</button>
+            <button class="pts-toggle-pill" data-toggle="enableCmp">CMP Complete</button>
+            <button class="pts-toggle-pill" data-toggle="enableTreeSitter">TreeSitter</button>
             <button class="pts-toggle-pill" data-toggle="ignoreCase">Ignore Case</button>
             <button class="pts-toggle-pill" data-toggle="smartCase">Smart Case</button>
             <button class="pts-toggle-pill" data-toggle="hlSearch">HL Search</button>
@@ -193,6 +197,7 @@ export const SETTINGS_PANEL_TEMPLATE = /* html */ `
             <select data-field="theme">
                 <option value="catppuccin-macchiato">Catppuccin Macchiato</option>
                 <option value="cocos-dark">Cocos Dark</option>
+                <option value="cocos">Cocos (Editor Gray)</option>
             </select>
         </div>
         <div class="pts-row">
@@ -243,12 +248,17 @@ export const SETTINGS_PANEL_TEMPLATE = /* html */ `
             <input type="text" data-field="nvimPath" placeholder="nvim" />
         </div>
         <div class="pts-row">
+            <label>Mason Bin Folder (Fallback LSPs)</label>
+            <input type="text" data-field="masonBinDir" placeholder="Auto (%LOCALAPPDATA%\\nvim-data\\mason\\bin)" />
+        </div>
+        <div class="pts-row">
             <label>Strip XDG_* Env Vars (Windows LocalAppData fix)</label>
             <input type="checkbox" data-field="nvimStripXdg" />
         </div>
         <div class="pts-nvim-box" data-nvim-status>Checking Neovim status...</div>
+        <div class="pts-nvim-box" data-intel-status>Checking LSP / CMP / Tree-sitter backends...</div>
         <div class="pts-btn-row">
-            <button class="pts-sbtn" data-btn="refresh-nvim">Check Neovim</button>
+            <button class="pts-sbtn" data-btn="refresh-nvim">Check Neovim &amp; LSP</button>
             <button class="pts-sbtn" data-btn="restart-nvim">Restart Neovim</button>
             <button class="pts-sbtn danger" data-btn="stop-nvim">Stop Neovim</button>
         </div>
@@ -292,6 +302,7 @@ export function bindSettingsPanel(rootEl: HTMLElement): () => void {
         (q<HTMLInputElement>('[data-field="cursorLineColorPicker"]')!).value = s.cursorLineColor;
         (q<HTMLInputElement>('[data-field="minHeight"]')!).value = String(s.minHeight);
         (q<HTMLInputElement>('[data-field="nvimPath"]')!).value = s.nvimPath;
+        (q<HTMLInputElement>('[data-field="masonBinDir"]')!).value = s.masonBinDir || '';
         (q<HTMLInputElement>('[data-field="nvimStripXdg"]')!).checked = Boolean(s.nvimStripXdg);
         (q<HTMLInputElement>('[data-field="nvimConfigDir"]')!).value = s.nvimConfigDir;
 
@@ -321,12 +332,14 @@ export function bindSettingsPanel(rootEl: HTMLElement): () => void {
         cursorLineColor: q<HTMLInputElement>('[data-field="cursorLineColor"]')?.value || '#353940',
         minHeight: Number(q<HTMLInputElement>('[data-field="minHeight"]')?.value || 380),
         nvimPath: q<HTMLInputElement>('[data-field="nvimPath"]')?.value || 'nvim',
+        masonBinDir: q<HTMLInputElement>('[data-field="masonBinDir"]')?.value || '',
         nvimStripXdg: Boolean(q<HTMLInputElement>('[data-field="nvimStripXdg"]')?.checked),
         nvimConfigDir: q<HTMLInputElement>('[data-field="nvimConfigDir"]')?.value || '',
     });
 
     const refreshNvimStatus = async () => {
         const box = q('[data-nvim-status]');
+        const intelBox = q('[data-intel-status]');
         if (!box) return;
         try {
             const st = await requestNvimStatus();
@@ -343,6 +356,20 @@ export function bindSettingsPanel(rootEl: HTMLElement): () => void {
                 .join('\n');
         } catch (err: any) {
             box.textContent = `Status error: ${err?.message || err}`;
+        }
+        if (intelBox) {
+            try {
+                const ist = await requestLspStatus();
+                intelBox.textContent = [
+                    `LSP Backend : ${ist.lspBackend} (${ist.lspServer})`,
+                    `CMP Backend : ${ist.cmpBackend}`,
+                    `TreeSitter  : ${ist.treesitterBackend}`,
+                    `Mason Dir   : ${ist.masonDir || '(not found)'}`,
+                    `Mason Bins  : ${ist.availableMasonServers.join(', ') || '(none)'}`,
+                ].join('\n');
+            } catch (err: any) {
+                intelBox.textContent = `Intel status error: ${err?.message || err}`;
+            }
         }
     };
 

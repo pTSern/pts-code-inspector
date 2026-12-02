@@ -276,6 +276,7 @@ export const CodeHighlighter = {
         escaped = escaped.replace(kwRegex, (m) => save(`<span class="tok-kw">${m}</span>`));
         escaped = escaped.replace(this.types, (m) => save(`<span class="tok-type">${m}</span>`));
         escaped = escaped.replace(this.constants, (m) => save(`<span class="tok-const">${m}</span>`));
+        escaped = escaped.replace(/\b([A-Z][a-zA-Z0-9_]*[a-z][A-Za-z0-9_]*)\b/g, (m) => save(`<span class="tok-type">${m}</span>`));
         escaped = escaped.replace(/\b([a-zA-Z_]\w*)\s*(?=\()/g, (m) => save(`<span class="tok-fn">${m}</span>`));
         escaped = escaped.replace(/(=&gt;|-&gt;|::|==|!=|&lt;=|&gt;=)/g, (m) => save(`<span class="tok-op">${m}</span>`));
 
@@ -335,6 +336,7 @@ function nextUid(prefix: string): string {
 export interface MarkdownRenderOptions {
     baseDir?: string;
     suppressLineAttr?: boolean;
+    compactCodeBlocks?: boolean;
 }
 
 export const SimpleMarkdown = {
@@ -540,14 +542,18 @@ export const SimpleMarkdown = {
 
     inline(text: string, options: MarkdownRenderOptions = {}): string {
         if (!text) return '';
-        let s = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        let s = String(text);
 
         const codeSpans: string[] = [];
         s = s.replace(/`([^`]+)`/g, (_, code) => {
             const id = codeSpans.length;
-            codeSpans.push(`<code>${code}</code>`);
+            const escapedCode = String(code).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+            codeSpans.push(`<code>${escapedCode}</code>`);
             return `\x1aCODE${id}\x1a`;
         });
+
+        s = s.replace(/<br\s*\/?>/gi, '\x1aBR\x1a');
+        s = s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
         const links: string[] = [];
         s = s.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_, alt, src) => {
@@ -583,6 +589,7 @@ export const SimpleMarkdown = {
 
         s = s.replace(/\x1aLINK(\d+)\x1a/g, (_, id) => links[Number(id)]);
         s = s.replace(/\x1aCODE(\d+)\x1a/g, (_, id) => codeSpans[Number(id)]);
+        s = s.replace(/\x1aBR\x1a/g, '<br>');
         return s;
     },
 
@@ -693,9 +700,20 @@ export const SimpleMarkdown = {
             </div>`;
         }
 
-        // 3. Styled Mac-Dot Code View Box
+        // 3. Compact Code Block (for inline Doc Popups) or Mac-Dot Code View Box
         const displayLang = (lang || 'TEXT').toUpperCase();
         const highlighted = CodeHighlighter.highlight(code, lang);
+        if (options.compactCodeBlocks) {
+            return `
+        <div class="pts-doc-code">
+          <div class="pts-doc-code-bar">
+            <span class="pts-doc-code-lang">${escapeHtml(displayLang)}</span>
+            <button class="pts-doc-copy-btn" type="button" data-copy-code>Copy</button>
+          </div>
+          <pre class="pts-doc-pre"><code>${highlighted}</code></pre>
+        </div>`;
+        }
+
         const lineCount = code.split('\n').length;
         const lineNumbersHtml = Array.from({ length: lineCount }, (_, idx) => idx + 1).join('<br>');
 

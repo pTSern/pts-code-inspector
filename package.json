@@ -164,6 +164,36 @@
         "methods": [
           "resetSettings"
         ]
+      },
+      "lsp-status": {
+        "methods": [
+          "lspStatus"
+        ]
+      },
+      "path-completions": {
+        "methods": [
+          "pathCompletions"
+        ]
+      },
+      "ts-treesitter": {
+        "methods": [
+          "nvimTreeSitterHighlights"
+        ]
+      },
+      "json-list-schemas": {
+        "methods": [
+          "jsonListSchemas"
+        ]
+      },
+      "json-get-binding": {
+        "methods": [
+          "jsonGetBinding"
+        ]
+      },
+      "json-save-binding": {
+        "methods": [
+          "jsonSaveBinding"
+        ]
       }
     }
   },

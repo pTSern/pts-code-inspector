@@ -36,9 +36,12 @@ export function attachKeyboardGuard2x(): () => void {
                 } else if (key === 'z' && !input.shift) {
                     event.preventDefault();
                     Editor.Ipc?.sendToWins?.('pts-code-inspector:shortcut', 'undo');
-                } else if ((key === 'z' && input.shift) || key === 'y') {
+                } else if (key === 'z' && input.shift) {
                     event.preventDefault();
                     Editor.Ipc?.sendToWins?.('pts-code-inspector:shortcut', 'redo');
+                } else if (key === 'y' && !input.shift) {
+                    event.preventDefault();
+                    Editor.Ipc?.sendToWins?.('pts-code-inspector:shortcut', 'ctrl-y');
                 }
             };
 

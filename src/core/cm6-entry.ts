@@ -70,6 +70,11 @@ export {
     completionKeymap,
     closeBrackets,
     closeBracketsKeymap,
+    startCompletion,
+    moveCompletionSelection,
+    acceptCompletion,
+    closeCompletion,
+    completionStatus,
 } from '@codemirror/autocomplete';
 
 export {

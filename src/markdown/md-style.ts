@@ -556,4 +556,22 @@ export const MD_PREVIEW_STYLE = /* css */ `
     margin: 8px;
     max-width: 480px;
 }
+.pts-ide-root[data-theme="cocos"] .pts-md-preview {
+    --bg-primary: #2b2b2b;
+    --bg-secondary: #242424;
+    --bg-tertiary: #3d3d3d;
+    --bg-card: #333333;
+    --text-primary: #cccccc;
+    --text-secondary: #a3a3a3;
+    --text-muted: #8f8f8f;
+    --accent: #40aaca;
+    --accent-hover: #65bdd7;
+    --border: #424242;
+    --border-light: #3d3d3d;
+    --code-bg: #1f1f1f;
+    --md-inline-code-bg: #333333;
+    --md-text: #cccccc;
+    --md-table-border: #424242;
+    --md-hr: #424242;
+}
 `;

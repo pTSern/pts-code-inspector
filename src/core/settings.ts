@@ -22,6 +22,10 @@ export const DEFAULT_SETTINGS: EditorSettings = {
     wordWrap: false,
     minHeight: 380,
     enableTsIntelliSense: true,
+    enableLsp: true,
+    enableCmp: true,
+    enableTreeSitter: true,
+    masonBinDir: '',
     nvimPath: 'nvim',
     nvimStripXdg: true,
     nvimConfigDir: getDefaultNvimConfigDir(),
@@ -58,7 +62,11 @@ export function sanitizeSettings(raw: Partial<EditorSettings> | null | undefined
         ...DEFAULT_SETTINGS,
         ...(raw || {}),
     };
-    if (merged.theme !== 'catppuccin-macchiato' && merged.theme !== 'cocos-dark') {
+    if (
+        merged.theme !== 'catppuccin-macchiato' &&
+        merged.theme !== 'cocos-dark' &&
+        merged.theme !== 'cocos'
+    ) {
         merged.theme = DEFAULT_SETTINGS.theme;
     }
     if (merged.backendMode !== 'cm6' && merged.backendMode !== 'nvim-rpc') {
@@ -78,6 +86,10 @@ export function sanitizeSettings(raw: Partial<EditorSettings> | null | undefined
     merged.insertSpaces = Boolean(merged.insertSpaces);
     merged.wordWrap = Boolean(merged.wordWrap);
     merged.enableTsIntelliSense = Boolean(merged.enableTsIntelliSense);
+    merged.enableLsp = merged.enableLsp !== false;
+    merged.enableCmp = merged.enableCmp !== false;
+    merged.enableTreeSitter = merged.enableTreeSitter !== false;
+    merged.masonBinDir = typeof merged.masonBinDir === 'string' ? merged.masonBinDir.trim() : '';
     merged.nvimStripXdg = merged.nvimStripXdg !== false;
     merged.loadUserInitLua = Boolean(merged.loadUserInitLua);
     merged.ignoreCase = merged.ignoreCase !== false;

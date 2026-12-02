@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { CodeCompletionItem, CodeDiagnostic, HoverInfoResult } from '../core/types';
 
-function resolveTypeScriptModule(projectRoot: string): any | null {
+export function resolveTypeScriptModule(projectRoot: string): any | null {
     const extRoot = path.resolve(__dirname, '..', '..');
     const candidates = [
         path.join(extRoot, 'node_modules', 'typescript'),
@@ -159,11 +159,42 @@ export class TsLanguageServiceManager {
         if (!quick) return null;
 
         const parts: string[] = [];
+        const langTag = /\.(jsx?|mjs|cjs)$/i.test(filePath) ? 'javascript' : 'typescript';
         if (quick.displayParts) {
-            parts.push(ts.displayPartsToString(quick.displayParts));
+            const sig = ts.displayPartsToString(quick.displayParts).trim();
+            if (sig) {
+                parts.push(`\`\`\`${langTag}\n${sig}\n\`\`\``);
+            }
         }
         if (quick.documentation && quick.documentation.length > 0) {
-            parts.push(ts.displayPartsToString(quick.documentation));
+            const docText = ts.displayPartsToString(quick.documentation).trim();
+            if (docText) {
+                parts.push(docText);
+            }
+        }
+        if (Array.isArray(quick.tags) && quick.tags.length > 0) {
+            for (const tag of quick.tags) {
+                const tagName = String(tag?.name || '').trim();
+                const tagText = Array.isArray(tag?.text) ? ts.displayPartsToString(tag.text).trim() : String(tag?.text || '').trim();
+                if (!tagName) continue;
+                if (tagName === 'en' || tagName === 'zh') {
+                    parts.push(tagText ? `*@${tagName}*\n${tagText}` : `*@${tagName}*`);
+                } else if (tagName === 'example') {
+                    if (tagText) {
+                        parts.push(tagText.includes('```') ? `**@example**\n\n${tagText}` : `**@example**\n\`\`\`${langTag}\n${tagText}\n\`\`\``);
+                    }
+                } else if (tagName === 'param' && tagText) {
+                    const paramMatch = tagText.match(/^(\S+)\s*[-—]?\s*([\s\S]*)$/);
+                    if (paramMatch) {
+                        const rest = paramMatch[2] ? ` — ${paramMatch[2]}` : '';
+                        parts.push(`**@param** \`${paramMatch[1]}\`${rest}`);
+                    } else {
+                        parts.push(`**@param** ${tagText}`);
+                    }
+                } else {
+                    parts.push(tagText ? `**@${tagName}** ${tagText}` : `**@${tagName}**`);
+                }
+            }
         }
         const contents = parts.join('\n\n').trim();
         if (!contents) return null;
