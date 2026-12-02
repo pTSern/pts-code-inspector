@@ -1,5 +1,6 @@
 import { detectLanguageFromAsset } from '../core/settings';
 import { AssetTargetInfo, EditorSettings } from '../core/types';
+import { reportDiagLog } from './host-bridge';
 import { IDE_SHARED_STYLE, IDE_SHARED_TEMPLATE, ScriptIdeController } from './ide-controller';
 
 declare const Editor: any;
@@ -140,6 +141,8 @@ const panelDef: any = {
         _controller: null,
         _initializing: false,
         _ipcCleanup: null,
+        _mountRetryTimer: null,
+        _mountRetryCount: 0,
     },
 
     computed: {
@@ -171,14 +174,64 @@ const panelDef: any = {
     },
 
     methods: {
+        _clearMountRetry(this: any) {
+            if (this._mountRetryTimer) {
+                clearTimeout(this._mountRetryTimer);
+                this._mountRetryTimer = null;
+            }
+            this._mountRetryCount = 0;
+        },
+        _scheduleMountRetry(this: any) {
+            if (this._mountRetryTimer || this._controller || this._initializing) return;
+            if ((this._mountRetryCount || 0) >= 25) return;
+            this._mountRetryCount = (this._mountRetryCount || 0) + 1;
+            this._mountRetryTimer = setTimeout(() => {
+                this._mountRetryTimer = null;
+                if (!this._controller && !this._initializing && this.$els?.idecontainer?.isConnected) {
+                    void this._initPanel();
+                } else if (!this._controller && !this._initializing && this.$els?.idecontainer && !this.$els.idecontainer.isConnected) {
+                    this._scheduleMountRetry();
+                }
+            }, 32);
+        },
+        _reportRenderError(this: any, stage: string, err: any, container?: HTMLElement | null) {
+            const msg = err?.stack || err?.message || String(err);
+            reportDiagLog(stage, msg, 'error');
+            try {
+                if (typeof Editor !== 'undefined' && typeof Editor.error === 'function') {
+                    Editor.error(`[pts-code-inspector] ${stage}:`, msg);
+                }
+            } catch (_) {}
+            if (this._controller && typeof this._controller.showFatalError === 'function') {
+                this._controller.showFatalError(`${stage}: ${err?.message || err}`);
+                return;
+            }
+            const root = container || (this.$els?.idecontainer as HTMLElement | undefined);
+            const host = root?.querySelector?.('[data-editor-host]') as HTMLElement | null;
+            if (host) {
+                host.innerHTML = `<div style="padding:10px;color:#ed8796;font-family:Consolas,monospace;font-size:12px;white-space:pre-wrap;">pts-code-inspector error (${stage}): ${String(err?.message || err).replace(/[<>&]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' }[c] || c))}</div>`;
+            }
+        },
         async _loadCurrentTarget(this: any) {
             if (!this._controller || this.multi) return;
-            const info = buildTargetInfo2x(this.target);
-            if (info) {
+            try {
+                const info = buildTargetInfo2x(this.target);
+                if (!info) {
+                    if (this.target && !this.target.__path__) {
+                        reportDiagLog(
+                            'adapter-2x:target',
+                            `Target missing __path__ (assetType=${this.target.__assetType__}, uuid=${this.target.uuid})`,
+                            'warn'
+                        );
+                    }
+                    return;
+                }
                 await this._controller.loadTarget(info);
                 if (typeof requestAnimationFrame === 'function') {
                     requestAnimationFrame(() => this._controller?.refreshLayout());
                 }
+            } catch (err) {
+                this._reportRenderError('adapter-2x:loadTarget', err);
             }
         },
         resize(this: any) {
@@ -190,82 +243,93 @@ const panelDef: any = {
                 if (!ok) return false;
             }
         },
+        async _initPanel(this: any) {
+            const container = this.$els?.idecontainer as HTMLElement;
+            // Cocos 2.4.5 calls ready() once inside new Vue(d) BEFORE appending $el into DOM,
+            // and calls ready() a second time right after $view.appendChild(el). Skip the detached call.
+            if (!container || !container.isConnected) {
+                this._scheduleMountRetry();
+                return;
+            }
+            this._clearMountRetry();
+
+            if (this._controller) {
+                await this._loadCurrentTarget();
+                if (typeof requestAnimationFrame === 'function') {
+                    requestAnimationFrame(() => this._controller?.refreshLayout());
+                }
+                return;
+            }
+            if (this._initializing) return;
+            this._initializing = true;
+
+            try {
+                const rawRoot = container.getRootNode?.();
+                const shadowRoot: ShadowRoot | Document =
+                    typeof ShadowRoot !== 'undefined' && rawRoot instanceof ShadowRoot ? rawRoot : document;
+
+                const controller = new ScriptIdeController(container, shadowRoot, {
+                    onDirtyChanged: (dirty) => {
+                        if (this.target) {
+                            this.target.__dirty__ = dirty;
+                        }
+                    },
+                    onFocusChanged: (focused) => {
+                        setFocusMgrDisabled(focused);
+                    },
+                    onSaved: () => {
+                        if (this.target) {
+                            this.target.__dirty__ = false;
+                        }
+                    },
+                });
+                this._controller = controller;
+                await controller.init();
+
+                const ipc = getIpcRenderer();
+                if (ipc) {
+                    const onShortcut = (_ev: any, cmd: string) => {
+                        if (cmd === 'save') void controller.save();
+                        else if (cmd === 'undo') controller.undo();
+                        else if (cmd === 'redo') controller.redo();
+                        else if (cmd === 'ctrl-y') controller.handleCtrlY();
+                    };
+                    const onSettings = (_ev: any, settings: EditorSettings) => {
+                        controller.applySettings(settings);
+                    };
+                    const onNvimState = (_ev: any, payload: any) => {
+                        controller.handleNvimStateEvent(payload);
+                    };
+                    ipc.on('pts-code-inspector:shortcut', onShortcut);
+                    ipc.on('pts-code-inspector:settings-changed', onSettings);
+                    ipc.on('pts-code-inspector:nvim-state', onNvimState);
+                    this._ipcCleanup = () => {
+                        ipc.removeListener('pts-code-inspector:shortcut', onShortcut);
+                        ipc.removeListener('pts-code-inspector:settings-changed', onSettings);
+                        ipc.removeListener('pts-code-inspector:nvim-state', onNvimState);
+                    };
+                }
+
+                await this._loadCurrentTarget();
+                if (typeof requestAnimationFrame === 'function') {
+                    requestAnimationFrame(() => this._controller?.refreshLayout());
+                }
+            } catch (err) {
+                this._controller = null;
+                this._reportRenderError('adapter-2x:ready', err, container);
+            } finally {
+                this._initializing = false;
+            }
+        },
     },
 
-    async ready(this: any) {
-        const container = this.$els?.idecontainer as HTMLElement;
-        // Cocos 2.4.5 calls ready() once inside new Vue(d) BEFORE appending $el into DOM,
-        // and calls ready() a second time right after $view.appendChild(el). Skip the detached call.
-        if (!container || !container.isConnected) return;
-
-        if (this._controller) {
-            await this._loadCurrentTarget();
-            if (typeof requestAnimationFrame === 'function') {
-                requestAnimationFrame(() => this._controller?.refreshLayout());
-            }
-            return;
-        }
-        if (this._initializing) return;
-        this._initializing = true;
-
-        try {
-            const rawRoot = container.getRootNode?.();
-            const shadowRoot: ShadowRoot | Document =
-                typeof ShadowRoot !== 'undefined' && rawRoot instanceof ShadowRoot ? rawRoot : document;
-
-            const controller = new ScriptIdeController(container, shadowRoot, {
-                onDirtyChanged: (dirty) => {
-                    if (this.target) {
-                        this.target.__dirty__ = dirty;
-                    }
-                },
-                onFocusChanged: (focused) => {
-                    setFocusMgrDisabled(focused);
-                },
-                onSaved: () => {
-                    if (this.target) {
-                        this.target.__dirty__ = false;
-                    }
-                },
-            });
-            this._controller = controller;
-            await controller.init();
-
-            const ipc = getIpcRenderer();
-            if (ipc) {
-                const onShortcut = (_ev: any, cmd: string) => {
-                    if (cmd === 'save') void controller.save();
-                    else if (cmd === 'undo') controller.undo();
-                    else if (cmd === 'redo') controller.redo();
-                    else if (cmd === 'ctrl-y') controller.handleCtrlY();
-                };
-                const onSettings = (_ev: any, settings: EditorSettings) => {
-                    controller.applySettings(settings);
-                };
-                const onNvimState = (_ev: any, payload: any) => {
-                    controller.handleNvimStateEvent(payload);
-                };
-                ipc.on('pts-code-inspector:shortcut', onShortcut);
-                ipc.on('pts-code-inspector:settings-changed', onSettings);
-                ipc.on('pts-code-inspector:nvim-state', onNvimState);
-                this._ipcCleanup = () => {
-                    ipc.removeListener('pts-code-inspector:shortcut', onShortcut);
-                    ipc.removeListener('pts-code-inspector:settings-changed', onSettings);
-                    ipc.removeListener('pts-code-inspector:nvim-state', onNvimState);
-                };
-            }
-
-            await this._loadCurrentTarget();
-            if (typeof requestAnimationFrame === 'function') {
-                requestAnimationFrame(() => this._controller?.refreshLayout());
-            }
-        } finally {
-            this._initializing = false;
-        }
+    ready(this: any) {
+        return this._initPanel();
     },
 
     // IMPORTANT (Cocos 2.4.x): root `beforeDestroy` is overwritten by inspector/panel/index.js — cleanup MUST be in `destroyed()`.
     destroyed(this: any) {
+        this._clearMountRetry();
         setFocusMgrDisabled(false);
         this._ipcCleanup?.();
         this._ipcCleanup = null;

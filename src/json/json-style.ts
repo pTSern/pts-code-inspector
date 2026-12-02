@@ -703,7 +703,10 @@ export const JSON_EDITOR_STYLE = /* css */ `
 
 .pts-jbox-slash {
     position: absolute;
-    inset: -2px -4px;
+    top: -2px;
+    right: -4px;
+    bottom: -2px;
+    left: -4px;
     width: calc(100% + 8px);
     height: calc(100% + 4px);
     pointer-events: none;

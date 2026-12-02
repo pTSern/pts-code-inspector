@@ -147,6 +147,21 @@ export function reportEditorFocus(focused: boolean): void {
     } catch (_) {}
 }
 
+export function reportDiagLog(
+    stage: string,
+    message: string,
+    level: 'log' | 'warn' | 'error' = 'error'
+): void {
+    if (typeof console !== 'undefined') {
+        const fn = level === 'error' ? console.error : level === 'warn' ? console.warn : console.log;
+        fn?.(`[pts-code-inspector][${stage}] ${message}`);
+    }
+    if (!isRenderer2x()) return;
+    try {
+        Editor.Ipc?.sendToMain?.('pts-code-inspector:diag-log', { level, stage, message });
+    } catch (_) {}
+}
+
 export function requestNvimStatus(): Promise<NvimStatusInfo> {
     return requestMain<NvimStatusInfo>('nvim-status');
 }

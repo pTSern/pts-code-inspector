@@ -349,13 +349,23 @@ export class Cm6EditorEngine implements IEditorEngine {
                             self._activePopupHintsEl = built.hintsEl || null;
                             self._hoverPopupFocused = false;
                             self._popupPendingG = false;
+                            const markTooltipHost = () => {
+                                built.root.parentElement?.classList?.add('pts-has-doc-popup');
+                            };
                             if (typeof requestAnimationFrame === 'function') {
-                                requestAnimationFrame(() => built.updateScrollIndicator());
+                                requestAnimationFrame(() => {
+                                    markTooltipHost();
+                                    built.updateScrollIndicator();
+                                });
                             } else {
+                                markTooltipHost();
                                 built.updateScrollIndicator();
                             }
                             return {
                                 dom: built.root,
+                                mount() {
+                                    markTooltipHost();
+                                },
                                 destroy() {
                                     if (self._activePopupEl === built.root) {
                                         self._activePopupEl = null;

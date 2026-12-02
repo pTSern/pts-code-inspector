@@ -1192,6 +1192,11 @@ export class ScriptIdeController {
         el.innerHTML = parts.join(' ');
     }
 
+    public showFatalError(message: string): void {
+        this._showBanner(message, true);
+        this._setStatus('Error');
+    }
+
     private _setStatus(msg: string): void {
         this._statusMessage = msg;
         const el = this._q('[data-status-msg]');

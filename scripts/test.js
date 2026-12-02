@@ -401,10 +401,20 @@ async function testAdapterContracts() {
 
     const adapter2xSrc = fs.readFileSync(path.join(extRoot, 'dist', 'inspector', 'adapter-2x.js'), 'utf-8');
     const engineSrc = fs.readFileSync(path.join(extRoot, 'dist', 'core', 'cm6-engine.js'), 'utf-8');
+    const themesSrc = fs.readFileSync(path.join(extRoot, 'dist', 'core', 'themes.js'), 'utf-8');
+    const jsonStyleSrc = fs.readFileSync(path.join(extRoot, 'dist', 'json', 'json-style.js'), 'utf-8');
+    const ideControllerSrc = fs.readFileSync(path.join(extRoot, 'dist', 'inspector', 'ide-controller.js'), 'utf-8');
     const settingsPanelSrc = fs.readFileSync(path.join(extRoot, 'dist', 'panel', 'settings-panel.js'), 'utf-8');
+    const mainSrc = fs.readFileSync(path.join(extRoot, 'dist', 'main.js'), 'utf-8');
     assert.ok(adapter2xSrc.includes('container.isConnected'), 'adapter-2x must skip detached Vue ready() call');
     assert.ok(adapter2xSrc.includes('_initializing'), 'adapter-2x must guard re-entrant ready() mounting');
+    assert.ok(adapter2xSrc.includes('_scheduleMountRetry'), 'adapter-2x must retry delayed panel attachment');
+    assert.ok(adapter2xSrc.includes('reportDiagLog'), 'adapter-2x must surface runtime errors to main log');
+    assert.ok(mainSrc.includes('diag-log'), 'main.ts must handle renderer diag-log telemetry');
     assert.ok(engineSrc.includes("container.innerHTML = ''"), 'cm6-engine mount must clear duplicate host nodes');
+    assert.ok(engineSrc.includes('pts-has-doc-popup'), 'cm6-engine must apply pts-has-doc-popup class directly');
+    assert.ok(!themesSrc.includes(':has(') && !jsonStyleSrc.includes(':has(') && !ideControllerSrc.includes(':has('), 'CSS must avoid :has() unsupported in Chromium 87 (Electron 11 / Cocos 2.4.5)');
+    assert.ok(!jsonStyleSrc.includes('inset:'), 'CSS must use explicit top/right/bottom/left instead of inset for 2.4.x compatibility');
     assert.ok(settingsPanelSrc.includes('Panel?.extend') || settingsPanelSrc.includes('extend'), 'settings-panel must support 2.4.x extend');
 
     console.log('[PASS] 3.x & 2.x adapter contracts verified');

@@ -396,6 +396,13 @@ export const messages: Record<string, any> = {
         setEditorFocus(focused);
         if (event?.reply) event.reply(null, true);
     },
+    'diag-log': (_event: any, payload: { level?: string; stage?: string; message?: string }) => {
+        const level = payload?.level === 'error' ? 'error' : payload?.level === 'warn' ? 'warn' : 'log';
+        const prefix = `[pts-code-inspector][renderer][${payload?.stage || 'unknown'}]`;
+        if (level === 'error') console.error(prefix, payload?.message || '');
+        else if (level === 'warn') console.warn(prefix, payload?.message || '');
+        else console.log(prefix, payload?.message || '');
+    },
     'nvim-status': wrapIpc2x(nvimStatus),
     'nvim-open': wrapIpc2x(nvimOpen),
     'nvim-sync': wrapIpc2x(nvimSync),

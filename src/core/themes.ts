@@ -496,7 +496,7 @@ export function buildCm6ThemeExtension(cm6: any, settings: EditorSettings): any[
                 borderRadius: '4px',
                 boxShadow: '0 6px 18px rgba(0, 0, 0, 0.45)',
             },
-            '.cm-tooltip:has(.pts-doc-popup)': {
+            '.cm-tooltip.pts-has-doc-popup': {
                 backgroundColor: 'transparent',
                 border: 'none',
                 boxShadow: 'none',
