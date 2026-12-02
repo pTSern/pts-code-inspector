@@ -158,7 +158,14 @@ const panelDef: any = {
     watch: {
         target: {
             handler(this: any) {
-                this._loadCurrentTarget();
+                void this._loadCurrentTarget();
+            },
+        },
+        multi: {
+            handler(this: any, isMulti: boolean) {
+                if (!isMulti) {
+                    void this._loadCurrentTarget();
+                }
             },
         },
     },
@@ -169,6 +176,9 @@ const panelDef: any = {
             const info = buildTargetInfo2x(this.target);
             if (info) {
                 await this._controller.loadTarget(info);
+                if (typeof requestAnimationFrame === 'function') {
+                    requestAnimationFrame(() => this._controller?.refreshLayout());
+                }
             }
         },
         resize(this: any) {

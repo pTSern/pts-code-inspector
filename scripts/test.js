@@ -506,9 +506,16 @@ async function testJsonBoxModelAndSchema() {
         const names = enemySchema.fields.map((f) => f.name);
         assert.deepStrictEqual(names, ['id', 'name', 'tags', 'stats'], 'Must include only public properties');
 
-        // 3. Real project scan smoke check
+        // 3. Real project scan smoke check (portable across ecs-base, Glance_HomeIsland, etc.)
         const realSchemas = svc.listSchemas(projectRoot);
-        assert.ok(realSchemas.some((s) => s.name === 'Config_Range' || s.name === 'IBakedSkill'));
+        assert.ok(Array.isArray(realSchemas), 'Project scan must return an array');
+        if (fs.existsSync(path.join(projectRoot, 'assets', 'game', 'scripts', 'config', 'Config.Types.ts'))) {
+            assert.ok(realSchemas.some((s) => s.name === 'Config_Range' || s.name === 'IBakedSkill'));
+        }
+        assert.ok(
+            realSchemas.every((s) => s && s.id && s.name && Array.isArray(s.fields)),
+            'Every discovered project schema must have id, name & fields'
+        );
 
         // 4. Pre-bake & reconcile (Strict vs Soft)
         const baked = bakeObjectFromSchema(enemySchema, {});
